@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  一键安装版：把免安装包里那套东西（启动器 + current.txt + app-<版本>）装进
+  %LOCALAPPDATA%\Programs\DSHConsole，并给出开始菜单和桌面快捷方式。
+
+  为什么按用户装（perUser）：不需要管理员权限，双击就装；卸载在"应用和功能"里。
+  想带走/回滚请用免安装包 —— MSI 只管"装一份能用的"，不负责多版本并存。
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="小肥鱼控制台"
+           Language="2052"
+           Version="$(var.Version)"
+           Manufacturer="YANG TIANRUI"
+           UpgradeCode="3F1C6E3A-9A2B-4C7D-8E5F-1A2B3C4D5E6F">
+
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
+    <MajorUpgrade DowngradeErrorMessage="已经装了更新的版本：先在应用和功能里卸掉它，再装这一版。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="DSHConsole" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AppMenuFolder" Name="小肥鱼控制台" />
+      </Directory>
+      <Directory Id="DesktopFolder" />
+    </Directory>
+
+    <DirectoryRef Id="AppMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="StartMenuLink"
+                  Name="小肥鱼控制台"
+                  Description="拉起 DSH，手机也能连进来"
+                  Target="[INSTALLFOLDER]DSHConsoleLauncher.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon" />
+        <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\berserkross\DSHConsole" Name="installed"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="*">
+        <Shortcut Id="DesktopLink"
+                  Name="小肥鱼控制台"
+                  Description="拉起 DSH，手机也能连进来"
+                  Target="[INSTALLFOLDER]DSHConsoleLauncher.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\berserkross\DSHConsole" Name="desktop"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="小肥鱼控制台" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+
+    <UIRef Id="WixUI_InstallDir" />
+  </Product>
+</Wix>
