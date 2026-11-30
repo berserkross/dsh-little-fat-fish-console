@@ -82,6 +82,12 @@ class FakeApp:
     _add_receipt = dsh_gui.ConsoleApp._add_receipt
     _replace_receipt = dsh_gui.ConsoleApp._replace_receipt
     _render_receipts = dsh_gui.ConsoleApp._render_receipts
+    _health_home = dsh_gui.ConsoleApp._health_home
+    _health_check = dsh_gui.ConsoleApp._health_check
+    _health_clean = dsh_gui.ConsoleApp._health_clean
+
+    def _health_dialog(self, items):
+        self.health_items = list(items)
 
     def refresh(self, force=False):
         self.refreshed += 1
@@ -897,6 +903,52 @@ class SessionTokenTests(unittest.TestCase):
     def test_no_token_returns_none(self):
         self.assertIsNone(self.app_cls._session_token(self._app(None)))
 
+
+
+class HealthTests(unittest.TestCase):
+    """磁盘体检：只报告不动手，清理也只落在 health 认作可清的那些上。"""
+
+    app_cls = dsh_gui.ConsoleApp
+
+    @staticmethod
+    def _app():
+        app = FakeApp()
+        app.submitted = []
+        app._submit = lambda name, work, on_done=None: app.submitted.append(name)
+        return app
+
+    def test_entry_goes_through_the_task_queue(self):
+        app = self._app()
+        self.app_cls.on_health_check(app)
+        self.assertEqual(app.submitted, ["磁盘体检"])
+
+    def test_check_logs_lines_and_shows_the_dialog(self):
+        app = self._app()
+        items = [dsh_gui.health.Item("temp", "临时运行目录（1 个）", Path("C:/tmp"), 2048, 3,
+                                     True, "可以清")]
+        with mock.patch.object(dsh_gui.health, "scan", return_value=items):
+            self.app_cls._health_check(app)
+        self.assertTrue(any("合计" in line for line in app.logged))
+        self.assertEqual(app.health_items, items)
+
+    def test_home_probe_failure_is_not_fatal(self):
+        app = self._app()
+        with mock.patch.object(dsh_gui.config, "detect_dsh_home", side_effect=OSError("没有")):
+            self.assertIsNone(self.app_cls._health_home(app))
+
+    def test_clean_without_candidates_says_so(self):
+        app = self._app()
+        with mock.patch.object(dsh_gui.health, "removable", return_value=[]):
+            self.app_cls._health_clean(app, [])
+        self.assertIn("没有可以清理的临时目录。", app.logged)
+
+    def test_clean_reports_freed_bytes(self):
+        app = self._app()
+        item = dsh_gui.health.Item("temp", "临时运行目录", Path("C:/tmp"), 2048, 3, True, "")
+        with mock.patch.object(dsh_gui.health, "removable", return_value=[Path("C:/tmp/dsh-a")]), \
+                mock.patch.object(dsh_gui.health, "remove", return_value=(2048, "")):
+            self.app_cls._health_clean(app, [item])
+        self.assertIn("清理了 1 个临时目录，释放 2.0 KB。", app.logged)
 
 
 if __name__ == "__main__":

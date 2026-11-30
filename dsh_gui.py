@@ -26,7 +26,7 @@ import customtkinter as ctk
 from PIL import Image
 
 from dshconsole import (actions, addresses, adopt, autostart, bridge, children, config, diagnostics,
-                        errors, inbox, journal, logtail, phone, pkill, portal, probe, psrun, resources,
+                        errors, health, inbox, journal, logtail, phone, pkill, portal, probe, psrun, resources,
                         sessions,
                         single, snapshot, status,
                         tailscale,
@@ -1168,6 +1168,11 @@ class ConsoleApp(ctk.CTk):
                       fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
                       border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
                       command=self.on_supply_message).pack(side="right", padx=(0, 8))
+        # 磁盘体检摆在同一排：它是"用久了自己会想看"的一次性动作，不该占一颗常驻 chip。
+        ctk.CTkButton(head, text="体检…", width=58, height=24, corner_radius=8,
+                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
+                      border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
+                      command=self.on_health_check).pack(side="right")
         self.lbl_log_hint = ctk.CTkLabel(head, text="", font=_font(11), text_color=FAINT,
                                          anchor="e")
         self.lbl_log_hint.pack(side="right", padx=(0, 10))
@@ -2166,6 +2171,93 @@ class ConsoleApp(ctk.CTk):
                              anchor="w", justify="left", wraplength=560).pack(anchor="w", padx=10, pady=3)
         except Exception:      # noqa: BLE001 - 窗口已经没了
             self._receipt_box = None
+
+    # ---------------- 磁盘体检 ----------------
+
+    def on_health_check(self) -> None:
+        """磁盘体检：先量体积再决定动不动手，清理只落在可再生产物上。"""
+        self._submit("磁盘体检", self._health_check)
+
+    def _health_home(self):
+        """DSH 数据目录；探测不到就返回 None（体检报告里会写清楚）。"""
+        try:
+            return config.detect_dsh_home()
+        except Exception:      # noqa: BLE001 - 探测失败不该让体检崩掉
+            return None
+
+    def _health_check(self) -> None:
+        items = health.scan(home=self._health_home(), temp=Path(tempfile.gettempdir()))
+        for line in health.lines(items):
+            self.log_async(line)
+        self._post(self._health_dialog, items)
+
+    def _health_clean(self, items: list) -> None:
+        """只删 health 认作可清的那些；每一条都先在 health.remove 里过白名单。"""
+        temp = Path(tempfile.gettempdir())
+        paths = [path for item in items for path in health.removable(item, temp)]
+        if not paths:
+            self.log_async("没有可以清理的临时目录。")
+            return
+        freed, problems = health.remove(paths, temp=temp)
+        self.log_async(f"清理了 {len(paths)} 个临时目录，释放 {health.human_bytes(freed)}。"
+                       + (f"（{problems}）" if problems else ""))
+
+    def _health_dialog(self, items: list) -> None:
+        """体检结果窗：左边写体积，右边写"为什么不动"。"""
+        win = ctk.CTkToplevel(self)
+        win.title("磁盘体检")
+        win.geometry("700x600")
+        win.configure(fg_color=BG)
+        win.transient(self)
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(2, weight=1)
+        ctk.CTkLabel(win, text="磁盘体检", font=_font(14, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 2))
+        ctk.CTkLabel(win, text="只清理可再生产物（临时运行目录）。附件、会话记录、依赖目录只报体积，"
+                               "不提供删除入口 —— 那些删了是真的找不回来。",
+                     font=_font(10), text_color=DIM, anchor="w", justify="left",
+                     wraplength=644).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
+        holder = tk.Frame(win, height=380, bg=BG, highlightthickness=0)
+        holder.grid(row=2, column=0, sticky="nsew", padx=18)
+        holder.pack_propagate(False)
+        body = ctk.CTkScrollableFrame(holder, fg_color=CARD, corner_radius=CARD_RADIUS)
+        body.pack(fill="both", expand=True)
+        for item in items:
+            tag = "可清理" if item.safe else "只报告"
+            color = AMBER if item.safe and item.size else FAINT
+            line = ctk.CTkFrame(body, fg_color="transparent")
+            line.pack(fill="x", padx=10, pady=(8, 0))
+            ctk.CTkLabel(line, text=f"{item.label}", font=_font(11, True), text_color=TEXT,
+                         anchor="w").pack(side="left")
+            ctk.CTkLabel(line, text=f"{tag} · {health.human_bytes(item.size)}", font=_font(10),
+                         text_color=color, anchor="e").pack(side="right")
+            ctk.CTkLabel(body, text=item.note, font=_font(9), text_color=FAINT, anchor="w",
+                         justify="left", wraplength=600).pack(anchor="w", padx=10)
+        bar = ctk.CTkFrame(win, fg_color="transparent")
+        bar.grid(row=3, column=0, sticky="ew", padx=18, pady=(10, 16))
+        freeable = sum(item.size for item in items if item.safe)
+
+        def redo() -> None:
+            win.destroy()
+            self.on_health_check()
+
+        def clean() -> None:
+            win.destroy()
+            self._submit("清理临时目录", lambda: self._health_clean(items))
+
+        ctk.CTkButton(bar, text="关闭", width=76, height=32, fg_color=CHIP,
+                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                      text_color=TEXT, font=_font(11),
+                      command=win.destroy).pack(side="right")
+        ctk.CTkButton(bar, text="重新扫一遍", width=104, height=32, fg_color=CHIP,
+                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                      text_color=TEXT, font=_font(11), command=redo).pack(side="right", padx=8)
+        ctk.CTkButton(bar, text=f"清理可清的（{health.human_bytes(freeable)}）", width=190,
+                      height=32, fg_color=PRIMARY, hover_color=PRIMARY_HOVER,
+                      text_color=TEXT, font=_font(11), command=clean,
+                      state="normal" if freeable else "disabled").pack(side="right", padx=(0, 8))
+        win.grab_set()
+        self.wait_window(win)
 
     def on_change_port(self) -> None:
         """切换 Web 端口：写回 config.json 并刷新（新的端口下次启动生效）。"""
