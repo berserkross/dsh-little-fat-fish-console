@@ -1,4 +1,5 @@
 """GUI 的进程守卫、异常显式化、可注入探测口（不实例化 Tk，不弹窗阻塞）。"""
+import dataclasses
 import io
 import unittest
 from contextlib import redirect_stderr
@@ -11,7 +12,7 @@ try:
 except Exception as exc:  # noqa: BLE001 - 缺 GUI 依赖时跳过
     raise unittest.SkipTest("无法导入 GUI：" + str(exc))
 
-from dshconsole import adopt, portal, psrun, sessions, snapshot, status, tasks
+from dshconsole import adopt, inbox, portal, psrun, sessions, snapshot, status, tasks
 
 FAKE_BIN_JS = r"C:\自检\node_modules\@deepseek-ai\dsh\lib\bin.js"
 
@@ -78,6 +79,9 @@ class FakeApp:
 
     _on_card_closed = dsh_gui.ConsoleApp._on_card_closed
     _close_tray_card = dsh_gui.ConsoleApp._close_tray_card
+    _add_receipt = dsh_gui.ConsoleApp._add_receipt
+    _replace_receipt = dsh_gui.ConsoleApp._replace_receipt
+    _render_receipts = dsh_gui.ConsoleApp._render_receipts
 
     def refresh(self, force=False):
         self.refreshed += 1
@@ -775,6 +779,100 @@ class InterruptSessionsTests(unittest.TestCase):
         app = self._app(self._rows(("a", "一")), picked=["a"])
         self.app_cls._interrupt_sessions(app)
         self.assertEqual(app.refreshed, 1)
+
+
+class SupplyMessageTests(unittest.TestCase):
+    """补一句话：没有会话就明说；投递后的回执要落到「进没进历史」这一档。"""
+
+    app_cls = dsh_gui.ConsoleApp
+
+    def _app(self, rows=(), client=None):
+        app = FakeApp()
+        app._sessions_running = lambda: list(rows)
+        app._receipts = []
+        app._receipt_box = None
+        app._inbox_client = lambda: client
+        app._ask_main = lambda fn, *args: fn(*args)
+        app._supply_dialog = lambda rows: None          # 真弹窗在 Tk 里，单测不碰
+        return app
+
+    @staticmethod
+    def _rows(*pairs):
+        return [sessions.Running(session_id=sid, title=title, updated_at=0)
+                for sid, title in pairs]
+
+    def test_nothing_running_says_so_instead_of_opening_a_dialog(self):
+        app = self._app()
+        app._ask_main = lambda *a: self.fail("没有会话就不该弹窗")
+        self.app_cls._supply_message(app)
+        self.assertTrue(any("没有正在跑的会话" in line for line in app.logged))
+
+    def test_dialog_gets_the_running_rows(self):
+        app = self._app(self._rows(("session-a", "写文档")))
+        seen = {}
+        app._ask_main = lambda fn, rows: seen.setdefault("rows", rows)
+        self.app_cls._supply_message(app)
+        self.assertEqual([row.session_id for row in seen["rows"]], ["session-a"])
+
+    def test_unreadable_list_is_reported_not_swallowed(self):
+        app = self._app()
+
+        def boom():
+            raise sessions.SessionsError("连不上 http://127.0.0.1:3080")
+
+        app._sessions_running = boom
+        self.app_cls._supply_message(app)
+        self.assertTrue(any("读不到会话列表" in line for line in app.logged))
+
+    def test_worker_records_landed_receipt(self):
+        class Client:
+            def prompt(self, session_id, text, *, request_id=None, mode="queue"):
+                return request_id or "console-x"
+
+            def page(self, session_id, *, limit=40):
+                return {"records": []}
+
+        app = self._app(client=Client())
+        with mock.patch.object(dsh_gui.inbox, "wait",
+                               lambda client, receipt, **kw: dataclasses.replace(
+                                   receipt, state=inbox.LANDED, detail="历史里找到了这一条")):
+            self.app_cls._supply_worker(app, "session-a", "写文档", "补一句")
+        self.assertEqual([row.state for row in app._receipts], [inbox.LANDED])
+        self.assertTrue(any("已进历史" in line for line in app.logged))
+
+    def test_prompt_failure_becomes_failed_receipt(self):
+        class Client:
+            def prompt(self, session_id, text, *, request_id=None, mode="queue"):
+                raise sessions.SessionsError('session "session-a" not found')
+
+            def page(self, session_id, *, limit=40):
+                return {"records": []}
+
+        app = self._app(client=Client())
+        self.app_cls._supply_worker(app, "session-a", "写文档", "补一句")
+        self.assertEqual([row.state for row in app._receipts], [inbox.FAILED])
+        self.assertTrue(any("没投进去" in line for line in app.logged))
+
+    def test_missing_token_becomes_failed_receipt(self):
+        app = self._app()
+
+        def no_token():
+            raise sessions.SessionsError("还没有 token，读不到会话列表（先刷新状态拿到 token）")
+
+        app._inbox_client = no_token
+        self.app_cls._supply_worker(app, "session-a", "写文档", "补一句")
+        self.assertEqual([row.state for row in app._receipts], [inbox.FAILED])
+        self.assertTrue(any("还没有 token" in line for line in app.logged))
+
+    def test_replace_inserts_when_unknown_and_keeps_twenty(self):
+        app = self._app()
+        old = inbox.draft("s", "t", "x", now=1.0)
+        new = dataclasses.replace(old, state=inbox.QUEUED, request_id="console-1")
+        self.app_cls._replace_receipt(app, old, new)
+        self.assertEqual(len(app._receipts), 1)
+        for index in range(25):
+            self.app_cls._add_receipt(app, inbox.draft("s", "t", str(index), now=100.0 + index))
+        self.assertEqual(len(app._receipts), 20)
 
 
 class SessionTokenTests(unittest.TestCase):

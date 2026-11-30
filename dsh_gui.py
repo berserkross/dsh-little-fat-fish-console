@@ -17,6 +17,7 @@ import tempfile
 import sys
 import threading
 import time
+import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
 from urllib.parse import urlsplit
@@ -25,7 +26,7 @@ import customtkinter as ctk
 from PIL import Image
 
 from dshconsole import (actions, addresses, adopt, autostart, bridge, children, config, diagnostics,
-                        errors, journal, logtail, phone, pkill, portal, probe, psrun, resources,
+                        errors, inbox, journal, logtail, phone, pkill, portal, probe, psrun, resources,
                         sessions,
                         single, snapshot, status,
                         tailscale,
@@ -487,6 +488,10 @@ class ConsoleApp(ctk.CTk):
         # 会话读写的注入点：自检用替身，不打真实的 3080
         self._sessions_running = lambda: sessions.running(PORT, self._session_token())
         self._sessions_cancel = lambda ids: sessions.cancel(PORT, self._session_token(), ids)
+        # 补一句话用同一个 token 通道；回执看板留着最近这些条，不落盘
+        self._inbox_client = lambda: sessions.Client(PORT, self._session_token())
+        self._receipts: list = []
+        self._receipt_box = None
         self._snapshot = snapshot.Snapshot(lambda: self._status_provider(), ttl=STATUS_TTL)
         self._queue = tasks.TaskQueue(post=self._post, on_change=self._on_queue_change)
         self._activator = single.Activator()    # 第二个实例叫醒窗口用（见 _poll_activate）
@@ -1157,6 +1162,12 @@ class ConsoleApp(ctk.CTk):
                       fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
                       border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
                       command=self.on_expand_log).pack(side="right")
+        # 补一句话挂在日志抬头：它和日志一样是「跟正在跑的会话打交道」，
+        # 而且网格每组的行数已被 layout 闸门钉死（每组 ≤3 行），不再往里塞 chip。
+        ctk.CTkButton(head, text="补一句话…", width=78, height=24, corner_radius=8,
+                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
+                      border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
+                      command=self.on_supply_message).pack(side="right", padx=(0, 8))
         self.lbl_log_hint = ctk.CTkLabel(head, text="", font=_font(11), text_color=FAINT,
                                          anchor="e")
         self.lbl_log_hint.pack(side="right", padx=(0, 10))
@@ -1990,6 +2001,171 @@ class ConsoleApp(ctk.CTk):
         win.grab_set()
         self.wait_window(win)
         return answer.get("ids")
+
+    def on_supply_message(self) -> None:
+        """补一句话：网页卡住时，从控制台把内容投进正在跑的会话。"""
+        self._submit("补一句话", self._supply_message)
+
+    def _supply_message(self) -> None:
+        try:
+            rows = self._sessions_running()
+        except Exception as exc:      # noqa: BLE001 - 读不到就说清读不到
+            self.log_async(f"读不到会话列表：{exc}")
+            return
+        if not rows:
+            self.log_async("没有正在跑的会话，没地方补话（先让某个窗口开始跑一轮）。")
+            return
+        self._ask_main(self._supply_dialog, rows)
+
+    def _supply_dialog(self, rows: list) -> None:
+        """投递窗（主线程）：选会话、写内容、投递，下面就是回执看板。
+
+        版式用 grid 而不是 pack：回执看板独占唯一可拉伸的一行，窗口再矮也不会像
+        首版那样把看板挤成一条缝 —— 那会让「到底进没进历史」变成看不见的信息。
+        """
+        titles = {row.session_id: row.title for row in rows}
+        win = ctk.CTkToplevel(self)
+        win.title("补一句话")
+        win.geometry("680x700")
+        win.configure(fg_color=BG)
+        win.transient(self)
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(6, weight=1)          # 只有看板那一行会伸缩
+        ctk.CTkLabel(win, text=f"投给哪个会话（正在跑 {len(rows)} 个）", font=_font(14, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="ew",
+                                                       padx=18, pady=(16, 2))
+        ctk.CTkLabel(win, text="只会送进会话，不会新建会话、也不会替它回答审批。投递之后下面会盯 30 秒，"
+                               "看这句话到底进没进会话历史 —— 「网关收下了」不等于「历史里有了」。",
+                     font=_font(10), text_color=DIM, anchor="w", justify="left",
+                     wraplength=624).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 8))
+        # 用 tk.Frame（像素高度钉得住）而不是 CTk 容器：CTkFrame 的 height 会被子控件撑开，
+        # 实测这一行会请求 362 物理像素，把看板挤没。
+        holder = tk.Frame(win, height=168, bg=BG, highlightthickness=0)
+        holder.grid(row=2, column=0, sticky="ew", padx=18)
+        holder.pack_propagate(False)
+        body = ctk.CTkScrollableFrame(holder, fg_color=CARD, corner_radius=CARD_RADIUS, height=88)
+        body.pack(fill="both", expand=True)
+        picked = ctk.StringVar(value=rows[-1].session_id)
+        for row in rows:
+            when = (time.strftime("%m-%d %H:%M", time.localtime(row.updated_at / 1000))
+                    if row.updated_at else "时间未知")
+            ctk.CTkRadioButton(body, text=f"{row.title[:44]}　·　{when}", variable=picked,
+                               value=row.session_id, font=_font(11), text_color=TEXT,
+                               fg_color=PRIMARY, hover_color=PRIMARY_HOVER,
+                               radiobutton_width=16,
+                               radiobutton_height=16).pack(anchor="w", padx=10, pady=4)
+        box = ctk.CTkTextbox(win, height=86, font=_font(11), fg_color=CARD, text_color=TEXT,
+                             border_width=1, border_color=BORDER, corner_radius=8)
+        box.grid(row=3, column=0, sticky="ew", padx=18, pady=(10, 4))
+        hint = ctk.CTkLabel(win, text="写一句要补给它的话；回车换行，投递后输入框会清空。",
+                            font=_font(10), text_color=FAINT, anchor="w", justify="left",
+                            wraplength=624)
+        hint.grid(row=4, column=0, sticky="ew", padx=18)
+        bar = ctk.CTkFrame(win, fg_color="transparent")
+        bar.grid(row=5, column=0, sticky="ew", padx=18, pady=(8, 10))
+
+        def send() -> None:
+            text = box.get("1.0", "end").strip()
+            session_id = picked.get()
+            if not text:
+                hint.configure(text="先写点什么再投递。", text_color=AMBER)
+                return
+            if not session_id:
+                hint.configure(text="先选一个会话。", text_color=AMBER)
+                return
+            hint.configure(text="已送去投递，下面这条回执会盯 30 秒。", text_color=DIM)
+            box.delete("1.0", "end")
+            self._supply_send(session_id, titles.get(session_id, ""), text)
+
+        ctk.CTkButton(bar, text="投递并盯回执", width=140, height=32, fg_color=PRIMARY,
+                      hover_color=PRIMARY_HOVER, text_color=TEXT, font=_font(11),
+                      command=send).pack(side="right")
+        ctk.CTkButton(bar, text="关闭", width=76, height=32, fg_color=CHIP, hover_color=CHIP_HOVER,
+                      border_width=1, border_color=BORDER, text_color=TEXT, font=_font(11),
+                      command=win.destroy).pack(side="right", padx=8)
+        ctk.CTkLabel(win, text="回执看板（最近几条，关掉窗口就清空）", font=_font(12, True),
+                     text_color=TEXT, anchor="w").grid(row=6, column=0, sticky="new",
+                                                       padx=18, pady=(0, 4))
+        board_holder = tk.Frame(win, height=200, bg=BG, highlightthickness=0)
+        board_holder.grid(row=7, column=0, sticky="nsew", padx=18, pady=(0, 16))
+        board = ctk.CTkScrollableFrame(board_holder, fg_color=CARD, corner_radius=CARD_RADIUS,
+                                       height=170)
+        board.pack(fill="both", expand=True)
+        win.grid_rowconfigure(7, weight=1)
+        self._receipt_box = board
+        self._render_receipts()
+
+        def closed() -> None:
+            self._receipt_box = None
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", closed)
+        win.grab_set()
+        self.wait_window(win)
+
+    def _supply_send(self, session_id: str, title: str, text: str) -> None:
+        """真正投递放到后台线程：轮询回执要盯 30 秒，不能占住串行队列。"""
+        threading.Thread(target=self._supply_worker, args=(session_id, title, text),
+                         daemon=True, name="dsh-supply").start()
+
+    def _supply_worker(self, session_id: str, title: str, text: str) -> None:
+        draft = inbox.draft(session_id, title, text)
+        self._post(self._add_receipt, draft)
+        try:
+            client = self._inbox_client()
+        except Exception as exc:      # noqa: BLE001 - 连建都建不起来（多半没 token）
+            self._post(self._replace_receipt, draft,
+                       dataclasses.replace(draft, state=inbox.FAILED, detail=str(exc)))
+            return
+        sent = inbox.send(client, draft)
+        self._post(self._replace_receipt, draft, sent)
+        if sent.state != inbox.QUEUED:
+            return
+        done = inbox.wait(client, sent, seconds=inbox.CONFIRM_SECONDS)
+        self._post(self._replace_receipt, sent, done)
+
+    def _add_receipt(self, receipt) -> None:
+        """主线程：先把「投递中」那条挂上看板。"""
+        self._receipts.insert(0, receipt)
+        del self._receipts[20:]
+        self.logline(inbox.line(receipt))
+        self._render_receipts()
+
+    def _replace_receipt(self, old, new) -> None:
+        """主线程：同一条投递换状态（按身份/时间戳认，不靠下标）。"""
+        for index, item in enumerate(self._receipts):
+            if item is old or (item.session_id == old.session_id and item.at == old.at):
+                self._receipts[index] = new
+                break
+        else:
+            self._receipts.insert(0, new)
+            del self._receipts[20:]
+        self.logline(inbox.line(new))
+        self._render_receipts()
+
+    def _render_receipts(self) -> None:
+        """把回执画到投递窗的看板上；窗口关了就当没这回事。"""
+        frame = self._receipt_box
+        if frame is None:
+            return
+        try:
+            for child in frame.winfo_children():
+                child.destroy()
+            if not self._receipts:
+                ctk.CTkLabel(frame, text="还没有投递过。", font=_font(10), text_color=FAINT,
+                             anchor="w").pack(anchor="w", padx=10, pady=10)
+                return
+            for receipt in self._receipts[:8]:
+                if receipt.ok:
+                    color = PRIMARY
+                elif receipt.state in (inbox.FAILED, inbox.MISSING):
+                    color = RED
+                else:
+                    color = DIM
+                ctk.CTkLabel(frame, text=inbox.line(receipt), font=_font(10), text_color=color,
+                             anchor="w", justify="left", wraplength=560).pack(anchor="w", padx=10, pady=3)
+        except Exception:      # noqa: BLE001 - 窗口已经没了
+            self._receipt_box = None
 
     def on_change_port(self) -> None:
         """切换 Web 端口：写回 config.json 并刷新（新的端口下次启动生效）。"""
