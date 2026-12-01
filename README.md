@@ -228,6 +228,29 @@ $p = Start-Process dist\DSHConsole\DSHConsole.exe -ArgumentList '--selftest' -Wa
 `build\`、`dist\` 与 `*.exe` 已在 `.gitignore` 里，产物不入库。签名方案（有证书 / 自签名 / 不签）
 见 `docs\build-and-signing.md`。
 
+### 两种发布产物
+
+```powershell
+# 免安装包：装配 app-<版本> + current.txt + 启动器，打成 DSHConsole-<版本>-portable.zip
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pack.ps1 -Version 2.8.0
+
+# MSI 一键安装版（WiX 3.14 的 heat/candle/light）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-msi.ps1 -Version 2.8.0 -StageDir dist\DSHConsole
+```
+
+Release 同时挂两个文件：`DSHConsole-<版本>-portable.zip`（解压到一个目录，双击
+`DSHConsoleLauncher.exe`，自带 node/npm，没装 node 的机器也能「一键装 DSH」）与
+`DSHConsole-<版本>.msi`（每用户安装到 `%LOCALAPPDATA%\Programs\DSHConsole`，开始菜单与桌面
+各一个快捷方式；固定版本，升级靠「应用和功能」里卸了重装）。
+
+中文文案放在 `installer\strings.wxl`（`Codepage="936"`），`installer\product.wxs` 保持 ASCII ——
+否则 light 按 1252 编译数据库会报 `LGHT0311`。按用户安装时 heat 生成的组件会撞 ICE38/43/59/64/91，
+这些在 perUser 场景下是假警报，`build-msi.ps1` 里逐条 `-sice` 关掉。
+
+本机跑不了 `light.exe`：它要建带 ACL 的临时目录，本机会报 `LGHT0001 客户端没有所需的特权`
+（换 TMP/TEMP、换令牌都试过），所以 MSI 由 CI 打 —— `.github/workflows/check.yml` 的
+`Package portable zip and MSI` 步骤会把 zip 与 msi 一起作为 `DSHConsole-packages` artifact 上传。
+
 ## 目录结构
 
 ```

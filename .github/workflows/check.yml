@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 把这次打好的 zip/msi 传到这个 Release（留空就只上传 artifact）
+        required: false
+
+permissions:
+  contents: write
 
 jobs:
   check:
@@ -77,6 +84,19 @@ jobs:
           path: |
             dist/DSHConsole-*-portable.zip
             dist/DSHConsole-*.msi
+
+      # 手动触发时可以把这次的产物直接挂到 Release 上：MSI 只能由 CI 打，
+      # 这样发版就不必先把 100 MB 的 artifact 下回本机再传一遍。
+      - name: Attach packages to release
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ inputs.release_tag }}'
+          $files = @(Get-ChildItem dist/DSHConsole-*-portable.zip) + @(Get-ChildItem dist/DSHConsole-*.msi)
+          $files | ForEach-Object { Write-Host ("attach " + $_.Name + " " + $_.Length) }
+          gh release upload $tag @($files.FullName) --clobber
 
       # 失败时把「这一次的日志在哪」写进运行摘要，并打一条 annotation：
       # 失败邮件里就带着能直接点开的链接，不用再去 Actions 列表里翻是哪一次。
