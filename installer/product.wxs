@@ -15,7 +15,8 @@
            Codepage="936"
            UpgradeCode="3F1C6E3A-9A2B-4C7D-8E5F-1A2B3C4D5E6F">
 
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64"
+             Codepage="936" SummaryCodepage="936" />
     <MajorUpgrade DowngradeErrorMessage="已经装了更新的版本：先在应用和功能里卸掉它，再装这一版。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
