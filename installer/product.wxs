@@ -12,6 +12,7 @@
            Language="2052"
            Version="$(var.Version)"
            Manufacturer="YANG TIANRUI"
+           Codepage="936"
            UpgradeCode="3F1C6E3A-9A2B-4C7D-8E5F-1A2B3C4D5E6F">
 
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
