@@ -24,7 +24,20 @@
   `dsh-*` / `_MEI*`）标成可清理并给出合计体积；附件、会话记录、缓存、依赖目录只报体积和一句
   「为什么不动」，不提供删除入口。清理只认落在临时目录里、名字认得出的路径。
 
+- **环境体检 + 一键装 DSH**：日志抬头多了「环境…」—— 问一遍 node / npm / python / git
+  的版本与路径，缺哪样直接说；「一键装 DSH」把 `@deepseek-ai/dsh` 装进本程序目录下的
+  `dsh-prefix`（`npm install -g --prefix`），卸载＝删这个目录，不动系统里已有的 node，
+  也不写全局 PATH。装的过程逐行写进运行日志，结束时按「npm 退出码 + dsh.cmd 是否落盘」
+  判定成败，不靠一句「完成」自说自话。
+
+- **便携 node 打进包**：打包时把 node 22 的 `node.exe` 与整棵 npm 放进
+  `app-<版本>\tools\node`，于是便携包在没装 node 的机器上也能一键装 DSH。
+
 ### 工具
+
+- MSI 由 CI 构建（`scripts/build-msi.ps1` + `installer/product.wxs`，WiX 3.14 便携版现下现用）：
+  每用户安装、不带管理员、快捷方式指向启动器。本机 `light.exe` 建临时目录时被系统拒绝
+  （`LGHT0001` / `Win32Exception`），所以 MSI 只在 CI 上产出。
 
 - CI 失败时新增 `Failure digest` 步骤：把这一次 run 的日志链接写进运行摘要，并打一条
   annotation —— 失败邮件里直接带着能点开的地址，不必再去 Actions 列表里翻。

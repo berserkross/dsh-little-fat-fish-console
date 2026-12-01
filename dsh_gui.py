@@ -25,9 +25,9 @@ from urllib.parse import urlsplit
 import customtkinter as ctk
 from PIL import Image
 
-from dshconsole import (actions, addresses, adopt, autostart, bridge, children, config, diagnostics,
-                        errors, health, inbox, journal, logtail, phone, pkill, portal, probe, psrun, resources,
-                        sessions,
+from dshconsole import (actions, addresses, adopt, autostart, bootstrap, bridge, children, config,
+                        diagnostics, errors, health, inbox, journal, logtail, phone, pkill, portal, probe,
+                        psrun, resources, sessions,
                         single, snapshot, status,
                         tailscale,
                         tasks, textutil, tray, traycard, ui_theme, widgets)
@@ -1173,6 +1173,10 @@ class ConsoleApp(ctk.CTk):
                       fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
                       border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
                       command=self.on_health_check).pack(side="right")
+        ctk.CTkButton(head, text="环境…", width=58, height=24, corner_radius=8,
+                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
+                      border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
+                      command=self.on_env_check).pack(side="right")
         self.lbl_log_hint = ctk.CTkLabel(head, text="", font=_font(11), text_color=FAINT,
                                          anchor="e")
         self.lbl_log_hint.pack(side="right", padx=(0, 10))
@@ -2202,6 +2206,113 @@ class ConsoleApp(ctk.CTk):
         self.log_async(f"清理了 {len(paths)} 个临时目录，释放 {health.human_bytes(freed)}。"
                        + (f"（{problems}）" if problems else ""))
 
+    # ---------------- 环境与装 DSH ----------------
+
+    def on_env_check(self) -> None:
+        """环境体检：先看清 node/npm/python/git 有什么，再决定补哪一样。"""
+        self._submit("环境体检", self._env_check)
+
+    def _env_check(self) -> None:
+        root = bootstrap.base_dir()
+        rows = bootstrap.probe(root=root)
+        for line in bootstrap.lines(rows, root=root):
+            self.log_async(line)
+        self._post(self._env_dialog, rows, root)
+
+    def _env_dialog(self, rows: list, root: Path) -> None:
+        """环境清单 + 一键装 DSH：装进本程序目录下的 dsh-prefix，不动全局。"""
+        win = ctk.CTkToplevel(self)
+        win.title("环境与 DSH")
+        win.geometry("640x560")
+        win.configure(fg_color=BG)
+        win.transient(self)
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(2, weight=1)
+        ctk.CTkLabel(win, text="环境体检", font=_font(14, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 2))
+        ctk.CTkLabel(win, text="只看不装：这里问一遍版本号，不改 PATH、不写注册表。"
+                               "「一键装 DSH」会把 DSH 装进本程序目录下的 "
+                               f"{bootstrap.PREFIX_NAME}，卸载就删这个目录，不动系统里已有的 node。",
+                     font=_font(10), text_color=DIM, anchor="w", justify="left",
+                     wraplength=596).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
+        holder = tk.Frame(win, height=300, bg=BG, highlightthickness=0)
+        holder.grid(row=2, column=0, sticky="nsew", padx=18)
+        holder.pack_propagate(False)
+        body = ctk.CTkScrollableFrame(holder, fg_color=CARD, corner_radius=CARD_RADIUS)
+        body.pack(fill="both", expand=True)
+        for row in rows:
+            line = ctk.CTkFrame(body, fg_color="transparent")
+            line.pack(fill="x", padx=10, pady=(8, 0))
+            ctk.CTkLabel(line, text=row.name, font=_font(11, True), text_color=TEXT,
+                         anchor="w").pack(side="left")
+            shown = row.version or "没找到"
+            ctk.CTkLabel(line, text=shown, font=_font(10),
+                         text_color=DIM if row.version else AMBER,
+                         anchor="e").pack(side="right")
+            ctk.CTkLabel(body, text=(row.where or "不在 PATH 里") + " · " + row.hint,
+                         font=_font(9), text_color=FAINT, anchor="w", justify="left",
+                         wraplength=560).pack(anchor="w", padx=10)
+        note = ctk.CTkLabel(body, text=bootstrap.lines(rows, root=root)[-1] + "。",
+                            font=_font(9), text_color=DIM, anchor="w", justify="left",
+                            wraplength=560)
+        note.pack(anchor="w", padx=10, pady=(10, 6))
+        bar = ctk.CTkFrame(win, fg_color="transparent")
+        bar.grid(row=3, column=0, sticky="ew", padx=18, pady=(10, 16))
+        has_node = any(row.name == "Node.js" and row.ok for row in rows)
+        has_npm = any(row.name == "npm" and row.ok for row in rows) or bootstrap.npm_cli(root) is not None
+        ctk.CTkButton(bar, text="关闭", width=76, height=32, fg_color=CHIP,
+                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                      text_color=TEXT, font=_font(11),
+                      command=win.destroy).pack(side="right")
+
+        def copy_command() -> None:
+            command = " ".join(bootstrap.install_args(root))
+            self.clipboard_clear()
+            self.clipboard_append(command)
+            self.log_async("安装命令已复制：" + command)
+
+        def install() -> None:
+            win.destroy()
+            self._submit("装 DSH", lambda: self._install_dsh(root))
+
+        ctk.CTkButton(bar, text="复制安装命令", width=110, height=32, fg_color=CHIP,
+                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                      text_color=DIM, font=_font(11), command=copy_command).pack(side="right", padx=(0, 8))
+        install_btn = ctk.CTkButton(bar, text="一键装 DSH", width=104, height=32,
+                                    fg_color=PRIMARY, hover_color=PRIMARY_HOVER,
+                                    text_color="#ffffff", font=_font(11, True), command=install)
+        install_btn.pack(side="right", padx=(0, 8))
+        if not (has_node and has_npm):
+            install_btn.configure(state="disabled")
+            ctk.CTkLabel(bar, text="先补 Node.js / npm 才能装", font=_font(10),
+                         text_color=AMBER).pack(side="left")
+        win.grab_set()
+
+    def _install_dsh(self, root: Path) -> None:
+        """在后台线程里跑安装，逐行把输出喂进日志 —— 慢的是网络，不是界面。"""
+        args = bootstrap.install_args(root)
+        self.log_async("开始装 DSH：" + " ".join(args))
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.Popen(args, cwd=str(root), stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                    errors="replace", creationflags=flags)
+        except OSError as exc:
+            self.log_async(f"装不上：起不来安装进程（{exc}）")
+            return
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            text = line.strip()
+            if text:
+                self.log_async("[npm] " + text[:300])
+        code = proc.wait()
+        exe = bootstrap.dsh_exe(root)
+        if code == 0 and exe.is_file():
+            self.log_async(f"装好了：{exe}（就装在本程序目录里，不进全局 PATH）")
+        else:
+            self.log_async(f"没装成：npm 退出码 {code}"
+                           + ("" if exe.is_file() else f"，也没看到 {exe.name} 落盘"))
+
     def _health_dialog(self, items: list) -> None:
         """体检结果窗：左边写体积，右边写"为什么不动"。"""
         win = ctk.CTkToplevel(self)
@@ -3205,6 +3316,23 @@ def _isolate_selftest_config() -> None:
     os.environ["DSH_CONSOLE_CONFIG"] = str(home / "config.json")
 
 
+def _has_button(widget, text: str) -> bool:
+    """自检用：某个窗口树里有没有这颗按钮，而且真的画出来了。"""
+    stack = [widget]
+    while stack:
+        node = stack.pop()
+        try:
+            if node.cget("text") == text and node.winfo_ismapped():
+                return True
+        except Exception:      # noqa: BLE001 - 不是带 text 的控件
+            pass
+        try:
+            stack.extend(node.winfo_children())
+        except Exception:      # noqa: BLE001
+            continue
+    return False
+
+
 def selftest() -> int:
     """无窗口交互的自检：状态灯 / 主操作 / 功能网格 / 日志 / 浮层 / 布局。
 
@@ -3366,13 +3494,25 @@ def selftest() -> int:
     except Exception:      # noqa: BLE001
         ok_addr = False
 
+    # 环境窗：节点齐全时「一键装 DSH」必须真画出来。曾经颜色常量名写错，
+    # 建这个按钮时抛 NameError，窗还是弹出来了，只是少了最关键的按钮。
+    env_rows = [bootstrap.Tool("Node.js", "node.exe", "v22.0.0", "自检替身"),
+                bootstrap.Tool("npm", "npm.cmd", "11.0.0", "自检替身")]
+    app._env_dialog(env_rows, Path("C:/selftest"))
+    app.update()
+    ok_env = _has_button(app, "一键装 DSH")
+    for child in app.winfo_children():
+        if isinstance(child, ctk.CTkToplevel):
+            child.destroy()
+    app.update()
+
     app.after(200, app.destroy)
     app.mainloop()
     ok = all([ok_qr, ok_clear, ok_adopt_shown, ok_adopt_hidden, ok_trim, ok_addr,
               ok_ring, ok_primary, ok_primary_deg, ok_menu, ok_overlay_open,
               ok_overlay_closed, ok_rows, log_expanded, ok_phone_on,
               ok_toggle_label, ok_fit, ok_primary_full, ok_empty, ok_glass,
-              ok_fit_full, ok_phone_qr, ok_phone_copy])
+              ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env])
     marker = Path(os.environ.get("TEMP", ".")) / "dsh-gui-selftest.txt"
     marker.write_text(
         f"OK {time.strftime('%Y-%m-%d %H:%M:%S')} qr={ok_qr} clear={ok_clear} "
@@ -3384,6 +3524,7 @@ def selftest() -> int:
         f"groups={groups} columns={columns} fit={ok_fit} "
         f"phone_on={ok_phone_on} toggle_label={ok_toggle_label} "
         # 以下是批次 F 追加的字段（旧字段名与顺序不动）
+        f"env={ok_env} "
         f"primary_full={ok_primary_full} rows={rows_shown} rows_lines={rows_lines} "
         f"rows_ok={ok_rows} empty_state={ok_empty} glass={ok_glass} fit_full={ok_fit_full} "
         f"hero_art={widgets.art_image('hero') is not None} "

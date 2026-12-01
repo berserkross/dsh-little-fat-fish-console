@@ -62,7 +62,7 @@ jobs:
           $ver = (Select-String -Path dshconsole/__init__.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           Write-Host "packaging $ver"
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pack.ps1 -Version $ver
-          Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile wix314.zip
+          curl.exe -sSL --retry 3 -o wix314.zip "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip"
           Expand-Archive -Path wix314.zip -DestinationPath .dsh-scratch/wix -Force
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msi.ps1 -Version $ver -WixDir .dsh-scratch/wix
           Get-ChildItem dist\DSHConsole-* | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host

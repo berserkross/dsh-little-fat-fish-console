@@ -12,7 +12,7 @@ try:
 except Exception as exc:  # noqa: BLE001 - 缺 GUI 依赖时跳过
     raise unittest.SkipTest("无法导入 GUI：" + str(exc))
 
-from dshconsole import adopt, inbox, portal, psrun, sessions, snapshot, status, tasks
+from dshconsole import adopt, bootstrap, inbox, portal, psrun, sessions, snapshot, status, tasks
 
 FAKE_BIN_JS = r"C:\自检\node_modules\@deepseek-ai\dsh\lib\bin.js"
 
@@ -949,6 +949,67 @@ class HealthTests(unittest.TestCase):
                 mock.patch.object(dsh_gui.health, "remove", return_value=(2048, "")):
             self.app_cls._health_clean(app, [item])
         self.assertIn("清理了 1 个临时目录，释放 2.0 KB。", app.logged)
+
+class EnvCheckTests(unittest.TestCase):
+    """环境体检与一键装 DSH：只读探测不给安装按钮添乱，装的结果要说人话。"""
+
+    app_cls = dsh_gui.ConsoleApp
+
+    def _app(self):
+        app = FakeApp()
+        app.dialog = None
+        app._ask_main = lambda fn, *args: fn(*args)
+        app._env_dialog = lambda rows, root: setattr(app, "dialog", (rows, root))
+        app._submitted = []
+        app._submit = lambda name, fn, *args: (app._submitted.append(name), fn(*args))
+        app._env_check = lambda: self.app_cls._env_check(app)     # 绑定：_submit 只给函数本身
+        return app
+
+    def test_probe_logs_every_tool_and_opens_the_dialog(self):
+        app = self._app()
+        rows = [bootstrap.Tool("Node.js", "C:/n/node.exe", "v22.0.0", "")]
+        with mock.patch.object(dsh_gui.bootstrap, "base_dir", return_value=Path("C:/app")), \
+                mock.patch.object(dsh_gui.bootstrap, "probe", return_value=rows), \
+                mock.patch.object(dsh_gui.bootstrap, "lines", return_value=["Node.js v22.0.0"]):
+            self.app_cls.on_env_check(app)
+        self.assertEqual(app._submitted, ["环境体检"])
+        self.assertIn("Node.js v22.0.0", app.logged)
+        self.assertEqual(app.dialog[0], rows)
+        self.assertEqual(app.dialog[1], Path("C:/app"))
+
+    def test_install_reports_success_only_when_the_command_lands(self):
+        app = self._app()
+        with mock.patch.object(dsh_gui.bootstrap, "install_args", return_value=["npm", "install"]), \
+                mock.patch.object(dsh_gui.subprocess, "Popen", return_value=_Proc(["added 1 package"], 0)), \
+                mock.patch.object(dsh_gui.bootstrap, "dsh_exe", return_value=Path("C:/app/dsh.cmd")), \
+                mock.patch.object(Path, "is_file", return_value=True):
+            self.app_cls._install_dsh(app, Path("C:/app"))
+        self.assertTrue(any(line.startswith("[npm] added 1 package") for line in app.logged))
+        self.assertTrue(any("装好了" in line for line in app.logged))
+
+    def test_install_failure_keeps_the_exit_code(self):
+        app = self._app()
+        with mock.patch.object(dsh_gui.bootstrap, "install_args", return_value=["npm", "install"]), \
+                mock.patch.object(dsh_gui.subprocess, "Popen", return_value=_Proc([], 7)), \
+                mock.patch.object(dsh_gui.bootstrap, "dsh_exe", return_value=Path("C:/app/dsh.cmd")):
+            self.app_cls._install_dsh(app, Path("C:/app"))
+        self.assertTrue(any("没装成：npm 退出码 7" in line for line in app.logged))
+
+    def test_install_says_so_when_the_process_cannot_start(self):
+        app = self._app()
+        with mock.patch.object(dsh_gui.bootstrap, "install_args", return_value=["npm"]), \
+                mock.patch.object(dsh_gui.subprocess, "Popen", side_effect=OSError("找不到")):
+            self.app_cls._install_dsh(app, Path("C:/app"))
+        self.assertTrue(any("装不上：起不来安装进程" in line for line in app.logged))
+
+
+class _Proc:
+    def __init__(self, lines, code):
+        self.stdout = iter([line + "\n" for line in lines])
+        self._code = code
+
+    def wait(self):
+        return self._code
 
 
 if __name__ == "__main__":
