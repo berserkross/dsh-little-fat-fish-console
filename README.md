@@ -238,6 +238,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pack.ps1 -Version 2.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-msi.ps1 -Version 2.8.0 -StageDir dist\DSHConsole
 ```
 
+开机自启动登记的是**启动器**（`DSHConsoleLauncher.exe`），不是版本目录里的 exe —— 换版本之后自启动不会指向一个被删掉的路径。
+
 Release 同时挂两个文件：`DSHConsole-<版本>-portable.zip`（解压到一个目录，双击
 `DSHConsoleLauncher.exe`，自带 node/npm，没装 node 的机器也能「一键装 DSH」）与
 `DSHConsole-<版本>.msi`（每用户安装到 `%LOCALAPPDATA%\Programs\DSHConsole`，开始菜单与桌面
@@ -297,7 +299,7 @@ python dsh_gui.py --selftest        # 主窗口 + 大环 / 主按钮 / 抽屉 / 
 python dsh_gui.py --stop-selftest   # 「停止」整条链路（假进程 + 注入端口探测）
 ```
 
-共 671 个用例。测试只用标准库，用 `tempfile` 造假目录树，不依赖本机任何真实安装路径；两个自检
+共 674 个用例。测试只用标准库，用 `tempfile` 造假目录树，不依赖本机任何真实安装路径；两个自检
 同样把进程与端口探测全部注入（不碰真实 DSH 进程、也不要求 3080 空闲），所以在 CI 上可跑。
 GUI 用例需要 `customtkinter` / `pillow` / `qrcode`，没装时会跳过；托盘用例用假 pystray，
 不需要真的托盘环境。

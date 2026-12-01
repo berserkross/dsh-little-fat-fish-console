@@ -20,11 +20,26 @@ def available() -> bool:
     return os.name == "nt"
 
 
+def launcher_beside(exe: Path) -> Path | None:
+    """app-<版本> 目录里的 exe：上一层有启动器就登记启动器。
+
+    2.8.0 起交付形态是「版本目录 + current.txt 指针」，换版本时 app-2.8.1 会取代 app-2.8.0，
+    登记 exe 自己的话自启动指向一个迟早会被删掉的路径；登记启动器才能跨版本活着。
+    """
+    exe = Path(exe)
+    parent = exe.parent
+    if not parent.name.startswith("app-"):
+        return None
+    launcher = parent.parent / "DSHConsoleLauncher.exe"
+    return launcher if launcher.is_file() else None
+
+
 def target_command() -> str:
     """写进 Run 键的命令行：打包版就是 exe 自己，源码版带上脚本路径。"""
     exe = Path(sys.executable)
     if getattr(sys, "frozen", False):
-        return f'"{exe}"'
+        beside = launcher_beside(exe)
+        return f'"{beside or exe}"'
     script = Path(__file__).resolve().parent.parent / "dsh_gui.py"
     return f'"{exe}" "{script}"'
 

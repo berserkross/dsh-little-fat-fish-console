@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from dshconsole import autostart
 
@@ -88,3 +90,40 @@ class AutostartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class LauncherBesideTests(unittest.TestCase):
+    """自启动登记启动器而不是版本目录里的 exe —— 换版本后不会指向被删掉的路径。"""
+
+    def test_registers_launcher_when_layout_has_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "app-2.8.0"
+            app.mkdir()
+            exe = app / "DSHConsole.exe"
+            exe.write_bytes(b"MZ")
+            (root / "DSHConsoleLauncher.exe").write_bytes(b"MZ")
+            self.assertEqual(autostart.launcher_beside(exe), root / "DSHConsoleLauncher.exe")
+            old_frozen, old_exe = getattr(sys, "frozen", None), sys.executable
+            sys.frozen, sys.executable = True, str(exe)
+            try:
+                self.assertEqual(autostart.target_command(), f'"{root / "DSHConsoleLauncher.exe"}"')
+            finally:
+                sys.executable = old_exe
+                if old_frozen is None:
+                    delattr(sys, "frozen")
+                else:
+                    sys.frozen = old_frozen
+
+    def test_falls_back_to_exe_without_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app-2.8.0"
+            app.mkdir()
+            exe = app / "DSHConsole.exe"
+            exe.write_bytes(b"MZ")
+            self.assertIsNone(autostart.launcher_beside(exe))
+
+    def test_plain_directory_is_not_a_version_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "DSHConsole.exe"
+            exe.write_bytes(b"MZ")
+            self.assertIsNone(autostart.launcher_beside(exe))
