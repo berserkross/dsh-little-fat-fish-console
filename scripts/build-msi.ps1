@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   用便携 WiX 3.14 把装配好的 stage 打成 MSI（每用户安装，不需要管理员）。
 
@@ -47,13 +47,15 @@ if ($LASTEXITCODE -ne 0) { throw "heat 失败（exit $LASTEXITCODE）" }
 
 Write-Host '== candle 编译'
 $productWxs = Join-Path $repo 'installer\product.wxs'
-& (Join-Path $WixDir 'candle.exe') -nologo -arch x64 "-dVersion=$Version" "-dSourceDir=$StageDir" "-dIconPath=$icon" -out "$objDir\\" $productWxs $filesWxs
+# 中文文案放在 wxl 里（Codepage=936），wxs 保持纯 ASCII —— 否则 light 会按 1252 报 LGHT0311。
+$locFile = Join-Path $repo 'installer\strings.wxl'
+& (Join-Path $WixDir 'candle.exe') -nologo -arch x64 "-dVersion=$Version" "-dSourceDir=$StageDir" "-dIconPath=$icon" -loc $locFile -out "$objDir\\" $productWxs $filesWxs
 if ($LASTEXITCODE -ne 0) { throw "candle 失败（exit $LASTEXITCODE）" }
 
 Write-Host '== light 链接'
 $msi = Join-Path $OutDir "DSHConsole-$Version.msi"
 if (Test-Path $msi) { Remove-Item -LiteralPath $msi -Force }
-& (Join-Path $WixDir 'light.exe') -nologo -ext WixUIExtension -cultures:en-us -out $msi (Join-Path $objDir 'product.wixobj') (Join-Path $objDir 'files.wixobj')
+& (Join-Path $WixDir 'light.exe') -nologo -ext WixUIExtension -cultures:en-us -loc $locFile -out $msi (Join-Path $objDir 'product.wixobj') (Join-Path $objDir 'files.wixobj')
 if ($LASTEXITCODE -ne 0) { throw "light 失败（exit $LASTEXITCODE）" }
 
 $item = Get-Item $msi

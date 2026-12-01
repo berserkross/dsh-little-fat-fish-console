@@ -8,16 +8,15 @@
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*"
-           Name="小肥鱼控制台"
+           Name="!(loc.ProductName)"
            Language="2052"
            Version="$(var.Version)"
            Manufacturer="YANG TIANRUI"
            Codepage="936"
            UpgradeCode="3F1C6E3A-9A2B-4C7D-8E5F-1A2B3C4D5E6F">
 
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64"
-             Codepage="936" SummaryCodepage="936" />
-    <MajorUpgrade DowngradeErrorMessage="已经装了更新的版本：先在应用和功能里卸掉它，再装这一版。" />
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" SummaryCodepage="936" />
+    <MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
@@ -31,7 +30,7 @@
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
-        <Directory Id="AppMenuFolder" Name="小肥鱼控制台" />
+        <Directory Id="AppMenuFolder" Name="!(loc.MenuFolder)" />
       </Directory>
       <Directory Id="DesktopFolder" />
     </Directory>
@@ -39,8 +38,8 @@
     <DirectoryRef Id="AppMenuFolder">
       <Component Id="StartMenuShortcut" Guid="*">
         <Shortcut Id="StartMenuLink"
-                  Name="小肥鱼控制台"
-                  Description="拉起 DSH，手机也能连进来"
+                  Name="!(loc.ShortcutName)"
+                  Description="!(loc.ShortcutDesc)"
                   Target="[INSTALLFOLDER]DSHConsoleLauncher.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="AppIcon" />
@@ -53,8 +52,8 @@
     <DirectoryRef Id="DesktopFolder">
       <Component Id="DesktopShortcut" Guid="*">
         <Shortcut Id="DesktopLink"
-                  Name="小肥鱼控制台"
-                  Description="拉起 DSH，手机也能连进来"
+                  Name="!(loc.ShortcutName)"
+                  Description="!(loc.ShortcutDesc)"
                   Target="[INSTALLFOLDER]DSHConsoleLauncher.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="AppIcon" />
@@ -63,7 +62,7 @@
       </Component>
     </DirectoryRef>
 
-    <Feature Id="Main" Title="小肥鱼控制台" Level="1">
+    <Feature Id="Main" Title="!(loc.FeatureTitle)" Level="1">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />

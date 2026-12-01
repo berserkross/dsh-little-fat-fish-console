@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WixLocalization Culture="en-us" Codepage="936" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="ProductName">小肥鱼控制台</String>
+  <String Id="MenuFolder">小肥鱼控制台</String>
+  <String Id="ShortcutName">小肥鱼控制台</String>
+  <String Id="ShortcutDesc">拉起 DSH，手机也能连进来</String>
+  <String Id="FeatureTitle">小肥鱼控制台</String>
+  <String Id="DowngradeError">已经装了更新的版本：先在应用和功能里卸掉它，再装这一版。</String>
+</WixLocalization>
