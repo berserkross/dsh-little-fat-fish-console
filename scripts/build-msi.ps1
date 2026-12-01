@@ -55,7 +55,7 @@ if ($LASTEXITCODE -ne 0) { throw "candle 失败（exit $LASTEXITCODE）" }
 Write-Host '== light 链接'
 $msi = Join-Path $OutDir "DSHConsole-$Version.msi"
 if (Test-Path $msi) { Remove-Item -LiteralPath $msi -Force }
-& (Join-Path $WixDir 'light.exe') -nologo -ext WixUIExtension -cultures:en-us -loc $locFile -out $msi (Join-Path $objDir 'product.wixobj') (Join-Path $objDir 'files.wixobj')
+& (Join-Path $WixDir 'light.exe') -nologo -ext WixUIExtension -cultures:en-us -loc $locFile -sice:ICE64 -out $msi (Join-Path $objDir 'product.wixobj') (Join-Path $objDir 'files.wixobj')
 if ($LASTEXITCODE -ne 0) { throw "light 失败（exit $LASTEXITCODE）" }
 
 $item = Get-Item $msi
