@@ -49,7 +49,7 @@ Write-Host '== candle 编译'
 $productWxs = Join-Path $repo 'installer\product.wxs'
 # 中文文案放在 wxl 里（Codepage=936），wxs 保持纯 ASCII —— 否则 light 会按 1252 报 LGHT0311。
 $locFile = Join-Path $repo 'installer\strings.wxl'
-& (Join-Path $WixDir 'candle.exe') -nologo -arch x64 "-dVersion=$Version" "-dSourceDir=$StageDir" "-dIconPath=$icon" -loc $locFile -out "$objDir\\" $productWxs $filesWxs
+& (Join-Path $WixDir 'candle.exe') -nologo -arch x64 "-dVersion=$Version" "-dSourceDir=$StageDir" "-dIconPath=$icon" -out "$objDir\\" $productWxs $filesWxs
 if ($LASTEXITCODE -ne 0) { throw "candle 失败（exit $LASTEXITCODE）" }
 
 Write-Host '== light 链接'
