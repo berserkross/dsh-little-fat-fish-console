@@ -59,6 +59,14 @@ def portable_node(root: Path) -> Path | None:
     return exe if exe.is_file() else None
 
 
+def harness_dir(root: Path | None = None) -> Path:
+    """装好的 DSH 就活在 prefix 里：<root>/dsh-prefix/node_modules/@deepseek-ai/dsh/lib/bin.js。
+
+    控制台认「harness 目录」的判据正好是这个相对路径，于是装完直接把 prefix 交给它即可。
+    """
+    return Path(root if root is not None else base_dir()) / PREFIX_NAME
+
+
 def npm_cli(root: Path) -> Path | None:
     """便携 node 里的 npm-cli.js —— 用它就不依赖系统 PATH 里的 npm。"""
     js = Path(root) / "tools" / "node" / "node_modules" / "npm" / "bin" / "npm-cli.js"

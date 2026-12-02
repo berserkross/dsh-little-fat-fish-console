@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import resources
+from . import bootstrap, resources
 
 APP_NAME = "dsh-console"
 CONFIG_ENV = "DSH_CONSOLE_CONFIG"   # 测试/便携场景可整体改写配置文件位置
@@ -114,6 +114,7 @@ def common_harness_candidates() -> list[Path]:
         ]
     candidates.append(Path.home() / "Documents" / "Codex" / "apps" / "deepseek-harness")
     candidates.append(Path("C:/deepseek-harness"))
+    candidates.insert(0, bootstrap.harness_dir())   # 「一键装 DSH」装的那份（干净机器上就是它）
     return candidates
 
 
@@ -171,7 +172,9 @@ def detect_harness(explicit: object = None, stored: object = None,
 
 
 def node_candidates() -> list[Path]:
-    candidates = [
+    portable = bootstrap.portable_node(bootstrap.base_dir())
+    candidates = [portable] if portable is not None else []
+    candidates += [
         Path(r"D:\Program Files\nodejs\node.exe"),
         Path(r"C:\Program Files\nodejs\node.exe"),
     ]

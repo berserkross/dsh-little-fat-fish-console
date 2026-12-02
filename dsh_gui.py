@@ -1928,11 +1928,13 @@ class ConsoleApp(ctk.CTk):
         换模型只对空闲会话开放：网关写的是「下一轮选择」，跑着的会话改了也不会影响当前
         这一轮，与其让人以为立刻生效，不如先禁掉并写明原因。
         """
-        pairs = []                       # (provider, Model) —— 下拉里显示 label，回查用
+        pairs = []                       # (provider, Model) —— 回查用
         for group in book["groups"]:
             for item in group.models:
                 pairs.append((group.id, item))
-        by_label = {item.label: (provider, item) for provider, item in pairs}
+        menu_rows = control.menu_rows(book)   # 按上游供应商分组：标题行 + 模型行
+        by_label = {text: (provider, item) for text, provider, item in menu_rows if item is not None}
+        text_of = {(provider, item.id): text for text, provider, item in menu_rows if item is not None}
 
         win = ctk.CTkToplevel(self)
         win.title("对话控制")
@@ -1983,6 +1985,7 @@ class ConsoleApp(ctk.CTk):
         body.pack(fill="both", expand=True)
 
         choice = {"sid": rows[0].session_id if rows else ""}
+        picked_text = {"value": next((text for text, _p, item in menu_rows if item is not None), "")}
         buttons: dict = {}
         boxes: dict = {}                 # session_id -> BooleanVar（勾选框的唯一事实源）
         checked: set = set()             # 勾了哪些：批量动作只看这个集合
@@ -2051,9 +2054,14 @@ class ConsoleApp(ctk.CTk):
             inject_btn.configure(state="normal" if any(item.running for item in rows) else "disabled")
             chosen = row.model
             if chosen:
-                match = next((item for _p, item in pairs if item.id == chosen), None)
+                match = next((item for provider, item in pairs
+                              if item.id == chosen and provider == row.provider), None) \
+                    or next((item for _provider, item in pairs if item.id == chosen), None)
                 if match is not None:
-                    model_menu.set(match.label)
+                    text = (text_of.get((row.provider, match.id))
+                            or next(t for t, _p, item in menu_rows if item is not None and item.id == chosen))
+                    model_menu.set(text)
+                    picked_text["value"] = text
                     sync_effort(match)
                     if row.effort and row.effort in control.effort_choices(match):
                         effort_menu.set(row.effort)      # 会话当前用的强度，不是模型默认值
@@ -2100,10 +2108,19 @@ class ConsoleApp(ctk.CTk):
         actions.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(actions, text="下一轮的模型", font=_font(10), text_color=FAINT,
                      anchor="w").grid(row=0, column=0, sticky="w", padx=(14, 8), pady=(12, 0))
-        model_menu = ctk.CTkOptionMenu(actions, values=[item.label for _p, item in pairs] or ["（读不到目录）"],
-                                       width=250, height=30, fg_color=CHIP, button_color=CHIP_HOVER,
-                                       text_color=TEXT, font=_font(11),
-                                       command=lambda _v: sync_effort(by_label[_v][1]) if _v in by_label else None)
+        def on_model_menu(value: str) -> None:
+            hit = by_label.get(value)
+            if hit is None:          # 分组标题不是可选项：回退到上一次真正选中的模型
+                model_menu.set(picked_text["value"])
+                hint.configure(text="「▸」那几行是上游供应商的分组标题，下面一行才是模型。")
+                return
+            picked_text["value"] = value
+            sync_effort(hit[1])
+
+        model_menu = ctk.CTkOptionMenu(actions, values=[text for text, _p, _m in menu_rows] or ["（读不到目录）"],
+                                       width=280, height=30, fg_color=CHIP, button_color=CHIP_HOVER,
+                                       text_color=TEXT, font=_font(11), dynamic_resizing=False,
+                                       command=on_model_menu)
         model_menu.grid(row=0, column=1, sticky="w", pady=(12, 0))
         ctk.CTkLabel(actions, text="思考强度", font=_font(10), text_color=FAINT,
                      anchor="w").grid(row=0, column=2, sticky="w", padx=(14, 8), pady=(12, 0))
@@ -2146,7 +2163,7 @@ class ConsoleApp(ctk.CTk):
                 return
             picked = by_label.get(model_menu.get())
             if picked is None:
-                hint.configure(text="先在下拉里选一个模型（目录没读到时换不了）。")
+                hint.configure(text="先在下拉里选一个模型（「▸」开头的只是分组标题）。")
                 return
             provider, item = picked
             choices = control.effort_choices(item)
@@ -2214,7 +2231,7 @@ class ConsoleApp(ctk.CTk):
                 return
             picked = by_label.get(model_menu.get())
             if picked is None:
-                hint.configure(text="先在下拉里选一个模型（目录没读到时换不了）。")
+                hint.configure(text="先在下拉里选一个模型（「▸」开头的只是分组标题）。")
                 return
             provider, item = picked
             choices = control.effort_choices(item)

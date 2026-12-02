@@ -117,6 +117,30 @@ def catalog(client) -> dict:
     return parse_catalog(value if isinstance(value, dict) else {})
 
 
+SECTION_MARK = "▸"
+
+
+def menu_rows(book: dict) -> list[tuple[str, str, "Model | None"]]:
+    """下拉里的每一行：(显示文本, provider, 模型)。分组标题那一行的模型是 None。
+
+    原生输入框就是按上游供应商分组的。这里把同一份目录摊平成「标题 + 模型」，
+    下拉里才能一眼看出每个模型属于哪个上游；不同 provider 撞同名时补上 provider，
+    否则两个同名模型在下拉里根本分不出来。
+    """
+    rows: list[tuple[str, str, Model | None]] = []
+    seen: set[str] = set()
+    for group in book["groups"]:
+        title = group.name or group.id
+        rows.append((f"{SECTION_MARK} {title}（{group.id}）", group.id, None))
+        for item in group.models:
+            text = item.label
+            if text in seen:
+                text = f"{text}（{group.id}）"
+            seen.add(text)
+            rows.append((text, group.id, item))
+    return rows
+
+
 def effort_choices(model: Model) -> tuple[str, ...]:
     """思考强度候选：没有 reasoning 的模型给一个空串，界面据此把下拉禁用。"""
     return model.efforts or ("",)

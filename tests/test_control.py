@@ -201,5 +201,33 @@ class BatchSelectionTests(unittest.TestCase):
         self.assertEqual(control.selection_line(self.rows, {"a", "b"}), "已选 2 个 · 1 个在跑")
 
 
+class MenuRowsTests(unittest.TestCase):
+    """下拉按上游供应商分组：标题行不可选，模型行要能分辨同名。"""
+
+    def test_each_provider_gets_a_header_then_its_models(self):
+        book = control.parse_catalog(_catalog())
+        rows = control.menu_rows(book)
+        texts = [text for text, _p, _m in rows]
+        self.assertIn(control.SECTION_MARK + " DeepSeek", texts[0])
+        self.assertEqual([m.id for _t, _p, m in rows if m is not None],
+                         ["deepseek-flash", "deepseek-v4-pro", "m-1"])
+
+    def test_header_rows_carry_no_model(self):
+        rows = control.menu_rows(control.parse_catalog(_catalog()))
+        headers = [(text, provider) for text, provider, model in rows if model is None]
+        self.assertEqual(len(headers), 2)
+        self.assertTrue(all(text.startswith(control.SECTION_MARK) for text, _p in headers))
+        self.assertEqual([provider for _t, provider in headers], ["deepseek-official", "other"])
+
+    def test_same_label_from_two_providers_is_disambiguated(self):
+        book = {"groups": [control.Group(id="a", name="A", models=(control.Model(id="m", name="同名"),)),
+                           control.Group(id="b", name="B", models=(control.Model(id="m", name="同名"),))]}
+        texts = [text for text, _p, model in control.menu_rows(book) if model is not None]
+        self.assertEqual(texts, ["同名", "同名（b）"])
+
+    def test_empty_catalog_gives_no_rows(self):
+        self.assertEqual(control.menu_rows({"groups": []}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

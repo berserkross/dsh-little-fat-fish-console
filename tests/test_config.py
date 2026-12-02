@@ -292,5 +292,57 @@ class CanonicalPathTests(HermeticBase):
         self.assertEqual(config.detect_harness(messy, None, self.empty), harness.resolve())
 
 
+
+class PortableInstallTests(unittest.TestCase):
+    """干净机器上「一键装 DSH」之后，控制台要认得自己装的那一份。
+
+    不继承 HermeticBase：那个基类会把 common_harness_candidates 整个换掉，
+    而要测的恰好是它自己。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name).resolve()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_harness_candidates_start_with_the_installed_prefix(self) -> None:
+        from dshconsole import bootstrap
+        with mock.patch.object(config.bootstrap, "base_dir", return_value=self.tmp):
+            first = config.common_harness_candidates()[0]
+        self.assertEqual(first, self.tmp / bootstrap.PREFIX_NAME)
+
+    def test_installed_prefix_counts_as_harness(self) -> None:
+        from dshconsole import bootstrap
+        prefix = self.tmp / bootstrap.PREFIX_NAME
+        bin_js = prefix / config.BIN_JS_REL
+        bin_js.parent.mkdir(parents=True, exist_ok=True)
+        bin_js.write_text("// stub\n", encoding="utf-8")
+        self.assertTrue(config.looks_like_harness(prefix))
+
+    def test_portable_node_is_the_first_node_candidate(self) -> None:
+        exe = self.tmp / "tools" / "node" / "node.exe"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("stub", encoding="utf-8")
+        with mock.patch.object(config.bootstrap, "base_dir", return_value=self.tmp):
+            self.assertEqual(config.node_candidates()[0], exe)
+
+    def test_detect_node_falls_back_to_portable_node(self) -> None:
+        exe = self.tmp / "tools" / "node" / "node.exe"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("stub", encoding="utf-8")
+        with mock.patch.object(config.bootstrap, "base_dir", return_value=self.tmp), \
+             mock.patch.object(config.shutil, "which", return_value=None):
+            self.assertEqual(config.detect_node(), exe)
+
+    def test_detect_harness_finds_the_prefix_when_nothing_else_is_there(self) -> None:
+        from dshconsole import bootstrap
+        bin_js = self.tmp / bootstrap.PREFIX_NAME / config.BIN_JS_REL
+        bin_js.parent.mkdir(parents=True, exist_ok=True)
+        bin_js.write_text("// stub\n", encoding="utf-8")
+        with mock.patch.object(config.bootstrap, "base_dir", return_value=self.tmp), \
+             mock.patch.object(config, "harness_from_dsh", return_value=None), \
+             mock.patch.object(config, "harness_from_dsh_home", return_value=None):
+            self.assertEqual(config.detect_harness(), self.tmp / bootstrap.PREFIX_NAME)
+
 if __name__ == "__main__":
     unittest.main()
