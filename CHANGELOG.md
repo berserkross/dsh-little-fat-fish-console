@@ -6,8 +6,8 @@
 
 ### 变更
 
-- 仓库不再保存交接文档（历史的与将来的都不进仓库）。原有 `docs/history/`、`docs/handoff-2.8.0.md`、
-  `docs/handoff-to-codex-2.4.3.md`、`docs/handoff-2.4.3-回执.md` 按作者要求迁到本机
+- 仓库不再保存交接文档（历史的与将来的都不进仓库）。原有 history 目录下的三份作业记录与两份 2.4.3
+  交接、2.8.0 交接，按作者要求全部迁到本机
   `Codex\docs\handoff\交接存档\`（一轮一个文件夹 + `简介.txt`），仓库里只留面向当前维护者的技术文档
   （`docs/build-and-signing.md`、`docs/freeze-playbook.md`、`docs/self-signed-local.md`）。
   需要留在仓库里的交接结论，改写进本文档对应版本条目。
