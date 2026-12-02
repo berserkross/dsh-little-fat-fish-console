@@ -1042,6 +1042,27 @@ class EnvCheckTests(unittest.TestCase):
         self.assertTrue(any("装不上：起不来安装进程" in line for line in app.logged))
 
 
+class PickerRowsTests(unittest.TestCase):
+    """模型下拉的纯逻辑：分组标题行不可选、当前值定位。"""
+
+    def test_header_rows_are_marked_not_selectable(self):
+        rows = dsh_gui.picker_rows([("▲ DeepSeek（deepseek-official）", "deepseek-official", None),
+                                    ("DeepSeek-V4.1-Flash", "deepseek-official", "m1")])
+        self.assertEqual(rows, [("▲ DeepSeek（deepseek-official）", True), ("DeepSeek-V4.1-Flash", False)])
+
+    def test_index_finds_the_current_model(self):
+        rows = [("▲ A", True), ("a-1", False), ("a-2", False)]
+        self.assertEqual(dsh_gui.picker_index(rows, "a-2"), 2)
+
+    def test_index_falls_back_to_first_model_when_value_is_unknown(self):
+        rows = [("▲ A", True), ("a-1", False)]
+        self.assertEqual(dsh_gui.picker_index(rows, "（还没选模型）"), 1)
+        self.assertEqual(dsh_gui.picker_index(rows, ""), 1)
+
+    def test_index_never_lands_on_a_header(self):
+        self.assertEqual(dsh_gui.picker_index([("▲ A", True)], "x"), 0)
+
+
 class _Proc:
     def __init__(self, lines, code):
         self.stdout = iter([line + "\n" for line in lines])

@@ -19,7 +19,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, font as tkfont, messagebox
 from urllib.parse import urlsplit
 
 import customtkinter as ctk
@@ -448,6 +448,138 @@ def mascot_image() -> Image.Image | None:
 
 
 # ---------------- 主窗口 ----------------
+def picker_rows(rows: list[tuple[str, str, object]]) -> list[tuple[str, bool]]:
+    """control.menu_rows() 的三元组 → 弹层要的 (显示文本, 是否分组标题)。"""
+    return [(text, item is None) for text, _provider, item in rows]
+
+
+def picker_index(rows: list[tuple[str, bool]], value: str) -> int:
+    """当前值在弹层里的行号；值不在表里（或为空）就退到第一个可选中的模型。"""
+    for index, (text, header) in enumerate(rows):
+        if not header and text == value:
+            return index
+    return next((index for index, (_text, header) in enumerate(rows) if not header), 0)
+
+
+class ModelPicker(ctk.CTkButton):
+    """「下一轮的模型」下拉替身：点开是一个能滚轮翻的列表。
+
+    CTkOptionMenu 底下是 tk.Menu：一百多个选项时 Tk 只给上下两个翻页箭头，滚轮完全没接
+    （实测 bind Menu <MouseWheel> 为空，Tk 8.6 的 Menu 也没有 yview），只能一下一下点箭头。
+    这里改成点开一个 tk.Listbox 弹层：Listbox 自带 <MouseWheel> 绑定，滚轮、方向键、回车都能用。
+    """
+
+    MAX_ROWS = 12
+
+    def __init__(self, master, *, rows: list[tuple[str, bool]], on_pick, **kwargs):
+        super().__init__(master, **kwargs)
+        self._rows = rows or [("（读不到目录）", False)]
+        self._on_pick = on_pick
+        self._value = next((text for text, header in self._rows if not header), "")
+        self._popup: tk.Toplevel | None = None
+        self._list: tk.Listbox | None = None
+        self.configure(command=self._toggle)
+        self.set(self._value)
+
+    def get(self) -> str:
+        """和 CTkOptionMenu.get() 同形，调用点不用改。"""
+        return self._value
+
+    def set(self, text: str) -> None:
+        self._value = text
+        self.configure(text=f"{text}   ▾" if text else "（读不到目录）")
+
+    def _toggle(self) -> None:
+        self._close() if self._popup is not None else self._open()
+
+    def _open(self) -> None:
+        pop = tk.Toplevel(self)
+        pop.overrideredirect(True)
+        try:
+            pop.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        pop.configure(bg=CHIP_HOVER)
+
+        shown = min(len(self._rows), self.MAX_ROWS)
+        box = tk.Listbox(pop, activestyle="none", exportselection=False, height=shown,
+                         highlightthickness=0, borderwidth=0, bg=CARD, fg=TEXT,
+                         selectbackground=PRIMARY, selectforeground=TEXT,
+                         font=(FONT, type_size(11)))
+        for text, header in self._rows:
+            box.insert("end", text)
+            if header:
+                try:
+                    box.itemconfigure("end", foreground=FAINT)
+                except tk.TclError:
+                    pass
+        # 细滚动条只为「这里还能翻」的可见性；真正好用的是滚轮。
+        bar = tk.Scrollbar(pop, orient="vertical", command=box.yview, width=10,
+                           bg=CHIP_HOVER, troughcolor=CARD, borderwidth=0,
+                           activebackground=PRIMARY, highlightthickness=0)
+        box.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y", padx=(0, 1), pady=1)
+        box.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=1)
+
+        index = picker_index(self._rows, self._value)
+        box.selection_set(index)
+        box.activate(index)
+        box.see(index)
+
+        pop.update_idletasks()
+        row_h = max(16, box.winfo_reqheight() // shown)     # 一行多高由字体决定，别写死
+        width = max(self.winfo_width(), 320)
+        try:                                                # 名字长就撑宽，别让「（provider）」被切掉
+            probe = tkfont.Font(font=box.cget("font"))
+            width = max(width, max(probe.measure(text) for text, _header in self._rows) + 30)
+        except tk.TclError:
+            pass
+        width = min(width, self.winfo_screenwidth() - 80)
+        height = shown * row_h + 6
+        x = self.winfo_rootx()
+        y = self.winfo_rooty() + self.winfo_height() + 2
+        if y + height > self.winfo_screenheight():        # 下面放不开就翻到按钮上方
+            y = max(0, self.winfo_rooty() - height - 4)
+        pop.geometry(f"{width}x{height}+{x}+{y}")
+
+        box.bind("<ButtonRelease-1>", self._pick)
+        box.bind("<Return>", self._pick)
+        box.bind("<KP_Enter>", self._pick)
+        box.bind("<Escape>", lambda _event: self._close())
+        # Listbox 的类绑定一次滚 4 行；这里改成一次 1 行，并吃掉事件避免重复滚动
+        box.bind("<MouseWheel>", self._wheel)
+        pop.bind("<MouseWheel>", self._wheel)
+        pop.bind("<FocusOut>", lambda _event: self._close())
+        box.focus_set()
+        self._popup, self._list = pop, box
+
+    def _wheel(self, event) -> str:
+        if self._list is not None:
+            self._list.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"
+
+    def _pick(self, event) -> None:
+        box = self._list
+        if box is None:
+            return
+        if event is None or event.type == "2":           # 2 = KeyPress（回车）
+            picked = box.curselection()
+            index = picked[0] if picked else None
+        else:
+            index = box.nearest(event.y)
+        if index is None or self._rows[index][1]:        # 分组标题点不动
+            return
+        text = self._rows[index][0]
+        self._close()
+        self.set(text)
+        self._on_pick(text)
+
+    def _close(self) -> None:
+        if self._popup is not None:
+            self._popup.destroy()
+        self._popup, self._list = None, None
+
+
 class ConsoleApp(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
@@ -2110,17 +2242,15 @@ class ConsoleApp(ctk.CTk):
                      anchor="w").grid(row=0, column=0, sticky="w", padx=(14, 8), pady=(12, 0))
         def on_model_menu(value: str) -> None:
             hit = by_label.get(value)
-            if hit is None:          # 分组标题不是可选项：回退到上一次真正选中的模型
-                model_menu.set(picked_text["value"])
-                hint.configure(text="「▸」那几行是上游供应商的分组标题，下面一行才是模型。")
+            if hit is None:          # 分组标题在弹层里点不动，走到这里说明状态错位：不动就好
                 return
             picked_text["value"] = value
             sync_effort(hit[1])
 
-        model_menu = ctk.CTkOptionMenu(actions, values=[text for text, _p, _m in menu_rows] or ["（读不到目录）"],
-                                       width=280, height=30, fg_color=CHIP, button_color=CHIP_HOVER,
-                                       text_color=TEXT, font=_font(11), dynamic_resizing=False,
-                                       command=on_model_menu)
+        model_menu = ModelPicker(actions, rows=picker_rows(menu_rows), on_pick=on_model_menu,
+                                 width=280, height=30, fg_color=CHIP, hover_color=CHIP_HOVER,
+                                 text_color=TEXT, font=_font(11), anchor="w",
+                                 corner_radius=CHIP_RADIUS)
         model_menu.grid(row=0, column=1, sticky="w", pady=(12, 0))
         ctk.CTkLabel(actions, text="思考强度", font=_font(10), text_color=FAINT,
                      anchor="w").grid(row=0, column=2, sticky="w", padx=(14, 8), pady=(12, 0))
@@ -3754,6 +3884,23 @@ def _has_button(widget, text: str) -> bool:
     return False
 
 
+def _find(widget, match):
+    """自检用：深度优先找出第一个满足 match 的控件（找不到回 None）。"""
+    stack = [widget]
+    while stack:
+        node = stack.pop()
+        try:
+            if match(node):
+                return node
+        except Exception:      # noqa: BLE001
+            pass
+        try:
+            stack.extend(reversed(node.winfo_children()))
+        except Exception:      # noqa: BLE001
+            continue
+    return None
+
+
 def selftest() -> int:
     """无窗口交互的自检：状态灯 / 主操作 / 功能网格 / 日志 / 浮层 / 布局。
 
@@ -3932,14 +4079,31 @@ def selftest() -> int:
     # 对话控制窗：三个动作按钮必须真画出来（颜色/常量写错时窗照弹、按钮会缺席）。
     ctrl_rows = [sessions.Session(session_id="selftest", title="自检会话",
                                   running=False, updated_at=0)]
+    # 30 个模型：下拉必须长到要滚，才能验证「滚轮真的能翻」而不是只画出来
     ctrl_book = {"default": None, "failures": [], "groups": [
-        control.Group(id="p", name="P", models=(control.Model(id="m", name="自检模型"),))]}
+        control.Group(id="p", name="P",
+                      models=tuple(control.Model(id=f"m{i}", name=f"自检模型{i:02d}")
+                                   for i in range(30)))]}
     app._control_dialog(ctrl_rows, ctrl_book, modal=False)
     app.update()
     ok_control = all(_has_button(app, text) for text in
                      ("中断这一轮", "注入一句话…", "换模型"))
     ok_batch = all(_has_button(app, text) for text in
                    ("全选", "反选", "清空", "中断所选", "投给所选…", "换所选"))
+    # 模型下拉：102 个模型时必须是能滚轮翻的弹层 —— tk.Menu 没有滚轮，早年只能点箭头。
+    ok_picker = False
+    picker = _find(app, lambda node: isinstance(node, ModelPicker))
+    if picker is not None:
+        picker._open()
+        app.update()
+        box = picker._list
+        if box is not None and box.size() == len(picker._rows) and box.size() > 1:
+            before = box.yview()[0]
+            box.event_generate("<MouseWheel>", delta=-120)
+            app.update()
+            ok_picker = box.yview()[0] > before
+        picker._close()
+        app.update()
     for child in app.winfo_children():
         if isinstance(child, ctk.CTkToplevel):
             child.destroy()
@@ -3951,7 +4115,8 @@ def selftest() -> int:
               ok_ring, ok_primary, ok_primary_deg, ok_menu, ok_overlay_open,
               ok_overlay_closed, ok_rows, log_expanded, ok_phone_on,
               ok_toggle_label, ok_fit, ok_primary_full, ok_empty, ok_glass,
-              ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env, ok_control, ok_batch])
+              ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env, ok_control, ok_batch,
+              ok_picker])
     marker = Path(os.environ.get("TEMP", ".")) / "dsh-gui-selftest.txt"
     marker.write_text(
         f"OK {time.strftime('%Y-%m-%d %H:%M:%S')} qr={ok_qr} clear={ok_clear} "
@@ -3963,7 +4128,7 @@ def selftest() -> int:
         f"groups={groups} columns={columns} fit={ok_fit} "
         f"phone_on={ok_phone_on} toggle_label={ok_toggle_label} "
         # 以下是批次 F 追加的字段（旧字段名与顺序不动）
-        f"env={ok_env} control={ok_control} batch={ok_batch} tail={ok_tail} tail_login={ok_tail_login} "
+        f"env={ok_env} control={ok_control} batch={ok_batch} tail={ok_tail} tail_login={ok_tail_login} picker={ok_picker} "
         f"primary_full={ok_primary_full} rows={rows_shown} rows_lines={rows_lines} "
         f"rows_ok={ok_rows} empty_state={ok_empty} glass={ok_glass} fit_full={ok_fit_full} "
         f"hero_art={widgets.art_image('hero') is not None} "

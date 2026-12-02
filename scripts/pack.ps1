@@ -19,6 +19,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# PyInstaller 自己也会跑 PyInstaller：内存紧张时 OpenBLAS 会抢线程把子进程搞死
+# （Child process died calling discover_hook_directories），所以在这里先钉死单线程。
+# 同时按掉 TCL_LIBRARY / TK_LIBRARY —— 它们会把 tk 的库路径指到别的 Python 上。
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+$env:MKL_NUM_THREADS = '1'
+Remove-Item Env:\TCL_LIBRARY -ErrorAction SilentlyContinue
+Remove-Item Env:\TK_LIBRARY -ErrorAction SilentlyContinue
+
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $repo 'dist' }
 
@@ -53,7 +63,10 @@ if (-not $SkipNode) {
         if ($LASTEXITCODE -ne 0) { throw "下载便携 node 失败（curl exit $LASTEXITCODE）" }
     }
     $expanded = Join-Path $work 'node'
-    Expand-Archive -Path $nodeZip -DestinationPath $expanded -Force
+    # Expand-Archive 在内存紧张时会抛 OutOfMemoryException；ZipFile 是流式的。
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (Test-Path $expanded) { Remove-Item -LiteralPath $expanded -Recurse -Force }
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($nodeZip, $expanded)
     $src = Join-Path $expanded "node-v$NodeVersion-win-x64"
     New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
     Copy-Item -Path (Join-Path $src 'node.exe') -Destination $nodeDir -Force
@@ -92,7 +105,13 @@ if (-not (Test-Path (Join-Path $stageRoot "$pointer\\DSHConsole.exe"))) {
 $zip = Join-Path $OutDir "DSHConsole-$Version-portable.zip"
 if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
 Write-Host "== 打包 $zip"
-Compress-Archive -Path $stageRoot -DestinationPath $zip -CompressionLevel Optimal
+# 不用 Compress-Archive：它把整包读进内存，内存紧张时直接 OutOfMemoryException。
+# ZipFile.CreateFromDirectory 走流式写入，同样的目录、同样的压缩级别。
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+# includeBaseDirectory = $true：包内根目录是 DSHConsole\，与旧版 Compress-Archive 行为一致
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $stageRoot, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+if (-not (Test-Path $zip)) { throw "打包失败：没有生成 $zip" }
 
 $item = Get-Item $zip
 $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
