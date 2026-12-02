@@ -129,3 +129,62 @@ def summary(selected: dict) -> str:
     effort = str(selected.get("reasoningEffort") or "")
     text = f"{model}（{provider}）" if provider else model
     return f"{text} · {effort}" if effort else text
+
+
+# ---------------- 批量勾选 ----------------
+# 勾选是界面状态，但「勾了之后按下去会发生什么」是规则：全选/反选怎么算、批量中断跳过谁、
+# 批量换模型什么时候整批拒绝。这些规则放在这里，界面只管摆按钮和画结果。
+
+
+def check_all(rows) -> set[str]:
+    """全选：当前列表里的每一个会话。"""
+    return {row.session_id for row in rows}
+
+
+def invert(rows, checked) -> set[str]:
+    """反选：列表里有、没勾的勾上，勾了的取消；顺着 rows 走，不依赖 set 顺序。"""
+    chosen = set(checked or ())
+    return {row.session_id for row in rows if row.session_id not in chosen}
+
+
+def picked_ids(rows, checked) -> list[str]:
+    """勾选集 ∩ 现有会话，按列表顺序给出：界面靠这个顺序，而不是 set 的迭代顺序。"""
+    wanted = set(checked or ())
+    return [row.session_id for row in rows if row.session_id in wanted]
+
+
+def interrupt_targets(rows, checked) -> tuple[list[str], list[str]]:
+    """分成「会真的中断」和「没在跑、跳过」两拨，跳过多少要写进提示。"""
+    chosen = set(checked or ())
+    running: list[str] = []
+    idle: list[str] = []
+    for row in rows:
+        if row.session_id not in chosen:
+            continue
+        (running if row.running else idle).append(row.session_id)
+    return running, idle
+
+
+def switch_blocker(rows, checked) -> str:
+    """批量换模型的前提：至少勾一个，且一个都没在跑。
+
+    跑着的会话改的是「下一轮选择」，整批下去会有人立刻生效、有人等下一轮，
+    与其让人以为全生效了，不如整批拒绝并点名是谁。
+    """
+    chosen = set(checked or ())
+    if not chosen:
+        return "先勾选至少一个会话。"
+    for row in rows:
+        if row.session_id in chosen and row.running:
+            title = (row.title or row.session_id)[:20]
+            return f"「{title}」还在跑：等这一轮结束再批量换（跑着改只对下一轮生效）。"
+    return ""
+
+
+def selection_line(rows, checked) -> str:
+    """「已选 3 个 · 2 个在跑」——人扫一眼就知道按下去会发生什么。"""
+    chosen = set(picked_ids(rows, checked))
+    if not chosen:
+        return "还没勾选（勾上才能批量操作）"
+    running = sum(1 for row in rows if row.session_id in chosen and row.running)
+    return f"已选 {len(chosen)} 个 · {running} 个在跑" if running else f"已选 {len(chosen)} 个"

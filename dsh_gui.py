@@ -1940,7 +1940,7 @@ class ConsoleApp(ctk.CTk):
         win.configure(fg_color=BG)
         win.transient(self)
         win.grid_columnconfigure(0, weight=1)
-        win.grid_rowconfigure(2, weight=1)
+        win.grid_rowconfigure(3, weight=1)
         ctk.CTkLabel(win, text="对话控制", font=_font(16, True), text_color=TEXT,
                      anchor="w").grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 2))
         ctk.CTkLabel(win, text="只作用于这台机器上的 DSH：中断当前一轮、往会话里投一句话、"
@@ -1948,14 +1948,44 @@ class ConsoleApp(ctk.CTk):
                      font=_font(10), text_color=DIM, anchor="w", justify="left",
                      wraplength=720).grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 8))
 
+        selbar = ctk.CTkFrame(win, fg_color=CARD, corner_radius=CARD_RADIUS)
+        selbar.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 8))
+        for label_text, handler in (("全选", lambda: do_check_all()), ("反选", lambda: do_invert()),
+                                    ("清空", lambda: do_clear())):
+            ctk.CTkButton(selbar, text=label_text, width=56, height=26, fg_color=CHIP,
+                          hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                          text_color=TEXT, font=_font(10),
+                          command=handler).pack(side="left",
+                                                padx=(8 if label_text == "全选" else 6, 0),
+                                                pady=8)
+        sel_label = ctk.CTkLabel(selbar, text="", font=_font(10), text_color=DIM, anchor="w")
+        sel_label.pack(side="left", padx=(12, 0))
+        batch_switch_btn = ctk.CTkButton(selbar, text="换所选", width=76, height=26,
+                                         fg_color=PRIMARY, hover_color=PRIMARY_HOVER,
+                                         text_color=TEXT, font=_font(10),
+                                         command=lambda: do_switch_many())
+        batch_switch_btn.pack(side="right", padx=(0, 8), pady=8)
+        batch_inject_btn = ctk.CTkButton(selbar, text="投给所选…", width=104, height=26,
+                                         fg_color=CHIP, hover_color=CHIP_HOVER, border_width=1,
+                                         border_color=BORDER, text_color=TEXT, font=_font(10),
+                                         command=lambda: do_inject_many())
+        batch_inject_btn.pack(side="right", padx=(0, 6), pady=8)
+        batch_interrupt_btn = ctk.CTkButton(selbar, text="中断所选", width=96, height=26,
+                                            fg_color=RED, hover_color=RED_DARK, text_color=TEXT,
+                                            font=_font(10),
+                                            command=lambda: do_interrupt_many())
+        batch_interrupt_btn.pack(side="right", padx=(0, 6), pady=8)
+
         holder = tk.Frame(win, height=300, bg=BG, highlightthickness=0)
-        holder.grid(row=2, column=0, sticky="nsew", padx=20)
+        holder.grid(row=3, column=0, sticky="nsew", padx=20)
         holder.pack_propagate(False)
         body = ctk.CTkScrollableFrame(holder, fg_color=CARD, corner_radius=CARD_RADIUS)
         body.pack(fill="both", expand=True)
 
         choice = {"sid": rows[0].session_id if rows else ""}
         buttons: dict = {}
+        boxes: dict = {}                 # session_id -> BooleanVar（勾选框的唯一事实源）
+        checked: set = set()             # 勾了哪些：批量动作只看这个集合
 
         def current():
             for row in rows:
@@ -1972,6 +2002,8 @@ class ConsoleApp(ctk.CTk):
             for child in body.winfo_children():
                 child.destroy()
             buttons.clear()
+            boxes.clear()
+            checked.intersection_update({row.session_id for row in rows_now})
             if not rows_now:
                 ctk.CTkLabel(body, text="一个会话都没有：DSH 那边还没建过会话。", font=_font(11),
                              text_color=FAINT, anchor="w").pack(fill="x", padx=12, pady=14)
@@ -1980,12 +2012,21 @@ class ConsoleApp(ctk.CTk):
             for row in rows_now:
                 dot = "● 运行中" if row.running else "○ 空闲"
                 text = f"{dot}   {row.title[:28]}   ·   {row.selection}"
-                button = ctk.CTkButton(body, text=text, anchor="w", height=30,
+                line = tk.Frame(body, bg=CARD, highlightthickness=0)
+                line.pack(fill="x", padx=6, pady=2)
+                var = ctk.BooleanVar(value=1 if row.session_id in checked else 0)
+                boxes[row.session_id] = var
+                ctk.CTkCheckBox(line, text="", width=22, variable=var, fg_color=PRIMARY,
+                                hover_color=PRIMARY_HOVER, checkbox_width=18, checkbox_height=18,
+                                corner_radius=5, border_color=BORDER,
+                                command=lambda sid=row.session_id: toggle(sid)
+                                ).pack(side="left", padx=(4, 0))
+                button = ctk.CTkButton(line, text=text, anchor="w", height=30,
                                        fg_color=CARD2, hover_color=CHIP_HOVER,
                                        text_color=TEXT if row.running else DIM,
                                        font=_font(11),
                                        command=lambda sid=row.session_id: pick(sid))
-                button.pack(fill="x", padx=8, pady=3)
+                button.pack(side="left", fill="x", expand=True, padx=(4, 4), pady=1)
                 buttons[row.session_id] = button
             repaint()
 
@@ -1993,6 +2034,13 @@ class ConsoleApp(ctk.CTk):
             row = current()
             for sid, button in buttons.items():
                 button.configure(fg_color=CARD2 if sid == choice["sid"] else CARD)
+            sel_label.configure(text=control.selection_line(rows, checked))
+            any_checked = bool(control.picked_ids(rows, checked))
+            batch_interrupt_btn.configure(state="normal" if any_checked else "disabled")
+            batch_inject_btn.configure(state="normal" if any_checked else "disabled")
+            can_batch_switch = bool(any_checked and by_label)
+            batch_switch_btn.configure(state="normal" if can_batch_switch else "disabled",
+                                       fg_color=PRIMARY if can_batch_switch else CHIP)
             if row is None:
                 for widget in (switch_btn, interrupt_btn, inject_btn):
                     widget.configure(state="disabled")
@@ -2011,6 +2059,36 @@ class ConsoleApp(ctk.CTk):
                         effort_menu.set(row.effort)      # 会话当前用的强度，不是模型默认值
             hint.configure(text=why or "换模型写的是下一轮的选择；跑着的会话要等这一轮结束。")
 
+        def sync_boxes() -> None:
+            """把勾选集合刷回勾选框（全选/反选之后用）。"""
+            for sid, var in boxes.items():
+                var.set(1 if sid in checked else 0)
+
+        def toggle(session_id: str) -> None:
+            if session_id in checked:
+                checked.discard(session_id)
+            else:
+                checked.add(session_id)
+            repaint()
+
+        def do_check_all() -> None:
+            checked.clear()
+            checked.update(control.check_all(rows))
+            sync_boxes()
+            repaint()
+
+        def do_invert() -> None:
+            flipped = control.invert(rows, checked)
+            checked.clear()
+            checked.update(flipped)
+            sync_boxes()
+            repaint()
+
+        def do_clear() -> None:
+            checked.clear()
+            sync_boxes()
+            repaint()
+
         def sync_effort(item) -> None:
             choices = control.effort_choices(item)
             effort_menu.configure(values=[value or "默认" for value in choices])
@@ -2018,7 +2096,7 @@ class ConsoleApp(ctk.CTk):
             effort_menu.configure(state="normal" if len(choices) > 1 else "disabled")
 
         actions = ctk.CTkFrame(win, fg_color=CARD, corner_radius=CARD_RADIUS)
-        actions.grid(row=3, column=0, sticky="ew", padx=20, pady=(10, 0))
+        actions.grid(row=4, column=0, sticky="ew", padx=20, pady=(10, 0))
         actions.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(actions, text="下一轮的模型", font=_font(10), text_color=FAINT,
                      anchor="w").grid(row=0, column=0, sticky="w", padx=(14, 8), pady=(12, 0))
@@ -2129,6 +2207,96 @@ class ConsoleApp(ctk.CTk):
                 return
             self._supply_dialog(running, preselect=choice["sid"])
 
+        def do_switch_many() -> None:
+            why = control.switch_blocker(rows, checked)
+            if why:
+                hint.configure(text=why)
+                return
+            picked = by_label.get(model_menu.get())
+            if picked is None:
+                hint.configure(text="先在下拉里选一个模型（目录没读到时换不了）。")
+                return
+            provider, item = picked
+            choices = control.effort_choices(item)
+            effort = "" if len(choices) == 1 else effort_menu.get()
+            if effort == "默认":
+                effort = ""
+            ids = control.picked_ids(rows, checked)
+            titles = {row.session_id: row.title for row in rows}
+            for widget in (switch_btn, batch_switch_btn):
+                widget.configure(state="disabled", text="换…")
+
+            def restore() -> None:
+                switch_btn.configure(state="normal", text="换模型")
+                batch_switch_btn.configure(state="normal", text="换所选")
+                repaint()
+
+            def done(results) -> None:
+                restore()
+                good = [(sid, text) for sid, error, text in results if not error]
+                for sid, error in ((sid, error) for sid, error, _text in results if error):
+                    self.log_async(f"{titles.get(sid, sid)[:30]}：{error}")
+                if not good:
+                    hint.configure(text="一个都没换成（看日志里的原因）。")
+                    return
+                tail = ""
+                if len(good) < len(results):
+                    tail = f"；{len(results) - len(good)} 个失败（看日志）"
+                hint.configure(text=f"{len(good)} 个会话的下一轮模型换成 {good[-1][1]}{tail}")
+                for sid, text in good:
+                    self.log_async(f"{titles.get(sid, sid)[:30]} 的下一轮模型换成 {text}")
+
+            def work() -> None:
+                results = []
+                for sid in ids:
+                    try:
+                        selected = control.select(self._inbox_client(), sid, provider,
+                                                  item.id, effort)
+                    except Exception as exc:      # noqa: BLE001 - 逐个记原因，不中断整批
+                        results.append((sid, str(exc), ""))
+                        continue
+                    results.append((sid, "", control.summary(selected)))
+                self._post(done, results)
+
+            threading.Thread(target=work, daemon=True, name="dsh-control-switch").start()
+
+        def do_interrupt_many() -> None:
+            will, idle = control.interrupt_targets(rows, checked)
+            if not will:
+                hint.configure(text="所选里没有正在跑的会话，没什么可中断的。")
+                return
+            titles = {row.session_id: row.title for row in rows}
+            batch_interrupt_btn.configure(state="disabled", text="中断…")
+
+            def done(results) -> None:
+                batch_interrupt_btn.configure(text="中断所选")
+                repaint()
+                for sid, text in results:
+                    self.log_async(f"{titles.get(sid, sid)[:40]}：{text}")
+                tail = f"；{len(idle)} 个没在跑、跳过" if idle else ""
+                hint.configure(text=f"已对 {len(will)} 个会话发出中断{tail}；点「刷新」看状态。")
+
+            def work() -> None:
+                try:
+                    results = self._sessions_cancel(will)
+                except Exception as exc:      # noqa: BLE001
+                    self.log_async(f"中断失败：{exc}")
+                    self._post(done, [(sid, f"失败：{exc}") for sid in will])
+                    return
+                self._post(done, results)
+
+            threading.Thread(target=work, daemon=True, name="dsh-control-interrupt").start()
+
+        def do_inject_many() -> None:
+            ids = control.picked_ids(rows, checked)
+            if not ids:
+                hint.configure(text="先勾选至少一个会话。")
+                return
+            wanted = set(ids)
+            targets = [row for row in rows if row.session_id in wanted]
+            hint.configure(text=f"打开投递窗，已经替你勾好这 {len(ids)} 个会话。")
+            self._supply_dialog(targets, preselect=ids[0], preselected=ids)
+
         def reload() -> None:
             win.destroy()
             self._submit("对话控制", self._control_center)
@@ -2154,12 +2322,18 @@ class ConsoleApp(ctk.CTk):
             return
         self._ask_main(self._supply_dialog, rows)
 
-    def _supply_dialog(self, rows: list, preselect: str = "") -> None:
-        """投递窗（主线程）：选会话、写内容、投递，下面就是回执看板。
+    def _supply_dialog(self, rows: list, preselect: str = "",
+                       preselected: list | None = None) -> None:
+        """投递窗（主线程）：选会话（一个或多个）、写内容、投递，下面就是回执看板。
 
         版式用 grid 而不是 pack：回执看板独占唯一可拉伸的一行，窗口再矮也不会像
         首版那样把看板挤成一条缝 —— 那会让「到底进没进历史」变成看不见的信息。
+
+        preselected 给了多个会话就是批量模式：勾选框代替单选，一句话各投一条。
         """
+        known = {row.session_id for row in rows}
+        wanted = [sid for sid in (preselected or []) if sid in known]
+        multi = len(wanted) > 1
         titles = {row.session_id: row.title for row in rows}
         win = ctk.CTkToplevel(self)
         win.title("补一句话")
@@ -2168,7 +2342,9 @@ class ConsoleApp(ctk.CTk):
         win.transient(self)
         win.grid_columnconfigure(0, weight=1)
         win.grid_rowconfigure(6, weight=1)          # 只有看板那一行会伸缩
-        ctk.CTkLabel(win, text=f"投给哪个会话（正在跑 {len(rows)} 个）", font=_font(14, True),
+        heading = (f"投给这 {len(wanted)} 个会话（每个各投一条）" if multi
+                   else f"投给哪个会话（正在跑 {len(rows)} 个）")
+        ctk.CTkLabel(win, text=heading, font=_font(14, True),
                      text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="ew",
                                                        padx=18, pady=(16, 2))
         ctk.CTkLabel(win, text="只会送进会话，不会新建会话、也不会替它回答审批。投递之后下面会盯 30 秒，"
@@ -2183,12 +2359,21 @@ class ConsoleApp(ctk.CTk):
         holder.pack_propagate(False)
         body = ctk.CTkScrollableFrame(holder, fg_color=CARD, corner_radius=CARD_RADIUS, height=88)
         body.pack(fill="both", expand=True)
-        known = {row.session_id for row in rows}
         picked = ctk.StringVar(value=preselect if preselect in known else rows[-1].session_id)
+        chosen: dict = {}                # session_id -> BooleanVar（批量模式）
         for row in rows:
             when = (time.strftime("%m-%d %H:%M", time.localtime(row.updated_at / 1000))
                     if row.updated_at else "时间未知")
-            ctk.CTkRadioButton(body, text=f"{row.title[:44]}　·　{when}", variable=picked,
+            text = f"{row.title[:44]}　·　{when}"
+            if multi:
+                var = ctk.BooleanVar(value=1 if row.session_id in wanted else 0)
+                chosen[row.session_id] = var
+                ctk.CTkCheckBox(body, text=text, variable=var, font=_font(11), text_color=TEXT,
+                                fg_color=PRIMARY, hover_color=PRIMARY_HOVER,
+                                checkbox_width=16, checkbox_height=16,
+                                corner_radius=5).pack(anchor="w", padx=10, pady=4)
+                continue
+            ctk.CTkRadioButton(body, text=text, variable=picked,
                                value=row.session_id, font=_font(11), text_color=TEXT,
                                fg_color=PRIMARY, hover_color=PRIMARY_HOVER,
                                radiobutton_width=16,
@@ -2205,16 +2390,28 @@ class ConsoleApp(ctk.CTk):
 
         def send() -> None:
             text = box.get("1.0", "end").strip()
-            session_id = picked.get()
             if not text:
                 hint.configure(text="先写点什么再投递。", text_color=AMBER)
                 return
-            if not session_id:
-                hint.configure(text="先选一个会话。", text_color=AMBER)
-                return
-            hint.configure(text="已送去投递，下面这条回执会盯 30 秒。", text_color=DIM)
+            if multi:
+                ids = [sid for sid, var in chosen.items() if var.get()]
+                if not ids:
+                    hint.configure(text="先勾选至少一个会话。", text_color=AMBER)
+                    return
+            else:
+                session_id = picked.get()
+                if not session_id:
+                    hint.configure(text="先选一个会话。", text_color=AMBER)
+                    return
+                ids = [session_id]
+            hint.configure(text=f"已送去投递 {len(ids)} 条，下面每条回执会盯 30 秒。"
+                                if len(ids) > 1 else "已送去投递，下面这条回执会盯 30 秒。",
+                           text_color=DIM)
             box.delete("1.0", "end")
-            self._supply_send(session_id, titles.get(session_id, ""), text)
+            for index, session_id in enumerate(ids):
+                # 拉开一点点：同一毫秒把一批请求怼进网关，回执会互相盖住
+                self.after(index * 150,
+                           lambda sid=session_id: self._supply_send(sid, titles.get(sid, ""), text))
 
         ctk.CTkButton(bar, text="投递并盯回执", width=140, height=32, fg_color=PRIMARY,
                       hover_color=PRIMARY_HOVER, text_color=TEXT, font=_font(11),
@@ -3645,6 +3842,8 @@ def selftest() -> int:
     app.update()
     ok_control = all(_has_button(app, text) for text in
                      ("中断这一轮", "注入一句话…", "换模型"))
+    ok_batch = all(_has_button(app, text) for text in
+                   ("全选", "反选", "清空", "中断所选", "投给所选…", "换所选"))
     for child in app.winfo_children():
         if isinstance(child, ctk.CTkToplevel):
             child.destroy()
@@ -3656,7 +3855,7 @@ def selftest() -> int:
               ok_ring, ok_primary, ok_primary_deg, ok_menu, ok_overlay_open,
               ok_overlay_closed, ok_rows, log_expanded, ok_phone_on,
               ok_toggle_label, ok_fit, ok_primary_full, ok_empty, ok_glass,
-              ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env, ok_control])
+              ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env, ok_control, ok_batch])
     marker = Path(os.environ.get("TEMP", ".")) / "dsh-gui-selftest.txt"
     marker.write_text(
         f"OK {time.strftime('%Y-%m-%d %H:%M:%S')} qr={ok_qr} clear={ok_clear} "
@@ -3668,7 +3867,7 @@ def selftest() -> int:
         f"groups={groups} columns={columns} fit={ok_fit} "
         f"phone_on={ok_phone_on} toggle_label={ok_toggle_label} "
         # 以下是批次 F 追加的字段（旧字段名与顺序不动）
-        f"env={ok_env} control={ok_control} "
+        f"env={ok_env} control={ok_control} batch={ok_batch} "
         f"primary_full={ok_primary_full} rows={rows_shown} rows_lines={rows_lines} "
         f"rows_ok={ok_rows} empty_state={ok_empty} glass={ok_glass} fit_full={ok_fit_full} "
         f"hero_art={widgets.art_image('hero') is not None} "

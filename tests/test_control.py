@@ -154,5 +154,52 @@ class EffortAndSummaryTests(unittest.TestCase):
         self.assertEqual(control.summary({"provider": "", "model": "m"}), "m")
 
 
+def _row(sid, *, running=False, title="", selection="m"):
+    """批量规则只看三样：id、在不在跑、标题（拒绝时点名用）。"""
+    return SimpleNamespace(session_id=sid, running=running, title=title or sid, selection=selection)
+
+
+class BatchSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [_row("a", running=True, title="跑着的"),
+                     _row("b", title="闲着的"),
+                     _row("c")]
+
+    def test_check_all_takes_every_visible_session(self):
+        self.assertEqual(control.check_all(self.rows), {"a", "b", "c"})
+
+    def test_invert_flips_only_what_is_listed(self):
+        self.assertEqual(control.invert(self.rows, {"a", "gone"}), {"b", "c"})
+        self.assertEqual(control.invert(self.rows, {"a", "b", "c"}), set())
+
+    def test_picked_ids_keeps_list_order_and_drops_stale_ids(self):
+        self.assertEqual(control.picked_ids(self.rows, {"c", "a", "gone"}), ["a", "c"])
+
+    def test_interrupt_targets_splits_running_from_idle(self):
+        running, idle = control.interrupt_targets(self.rows, {"a", "b"})
+        self.assertEqual(running, ["a"])
+        self.assertEqual(idle, ["b"])
+
+    def test_interrupt_targets_ignores_unchecked(self):
+        running, idle = control.interrupt_targets(self.rows, set())
+        self.assertEqual((running, idle), ([], []))
+
+    def test_switch_blocker_asks_for_a_selection_first(self):
+        self.assertIn("先勾选", control.switch_blocker(self.rows, set()))
+
+    def test_switch_blocker_names_the_running_session(self):
+        why = control.switch_blocker(self.rows, {"a", "b"})
+        self.assertIn("跑着的", why)
+        self.assertIn("还在跑", why)
+
+    def test_switch_is_allowed_when_everything_selected_is_idle(self):
+        self.assertEqual(control.switch_blocker(self.rows, {"b", "c"}), "")
+
+    def test_selection_line_says_how_many_are_running(self):
+        self.assertEqual(control.selection_line(self.rows, set()), "还没勾选（勾上才能批量操作）")
+        self.assertEqual(control.selection_line(self.rows, {"b"}), "已选 1 个")
+        self.assertEqual(control.selection_line(self.rows, {"a", "b"}), "已选 2 个 · 1 个在跑")
+
+
 if __name__ == "__main__":
     unittest.main()
