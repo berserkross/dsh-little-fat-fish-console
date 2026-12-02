@@ -52,6 +52,27 @@ class Running:
     updated_at: int
 
 
+@dataclass(frozen=True)
+class Session:
+    """列表里的一条会话：中断、换模型、投话都靠它定位。"""
+
+    session_id: str
+    title: str
+    running: bool
+    updated_at: int
+    provider: str = ""
+    model: str = ""
+    effort: str = ""
+
+    @property
+    def selection(self) -> str:
+        """给人看的一行：provider/model · effort。"""
+        if not self.provider or not self.model:
+            return "还没选模型"
+        tail = f" · {self.effort}" if self.effort else ""
+        return f"{self.model}{tail}"
+
+
 def new_request_id(prefix: str = "console") -> str:
     """一串够独特、又能从历史里一眼认出来的投递号。"""
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
@@ -121,19 +142,39 @@ class Client:
             raise SessionsError(str(error.get("message") or f"{endpoint} 被 DSH 拒绝"))
         return result.get("value") or {}
 
-    def running(self) -> list[Running]:
-        """只挑 running=true 的会话：列表里躺着的历史会话没有中断的意义。"""
+    def sessions(self) -> list[Session]:
+        """全部会话，正在跑的在前面，其余按最近更新倒序。
+
+        换模型必须知道会话当前的 provider/model/effort，所以顺路把 projections 里那份
+        选择读出来，而不是再发一次请求。
+        """
         value = self._rpc(LIST_ENDPOINT, {"_request": {}})
-        rows: list[Running] = []
+        rows: list[Session] = []
         for item in value.get("items") or []:
-            if not isinstance(item, dict) or not item.get("running"):
+            if not isinstance(item, dict):
                 continue
             projections = item.get("projections") or {}
             values = projections.get("values") if isinstance(projections, dict) else None
-            title = values.get("title") if isinstance(values, dict) else None
-            rows.append(Running(session_id=str(item.get("sessionId") or ""),
-                                title=str(title or "（没有标题）"),
-                                updated_at=int(item.get("updatedAt") or 0)))
+            values = values if isinstance(values, dict) else {}
+            raw = values.get("modelSelection") or {}
+            chosen = raw.get("next") if isinstance(raw, dict) else None
+            chosen = chosen if isinstance(chosen, dict) else {}
+            rows.append(Session(
+                session_id=str(item.get("sessionId") or ""),
+                title=str(values.get("title") or "（没有标题）"),
+                running=bool(item.get("running")),
+                updated_at=int(item.get("updatedAt") or 0),
+                provider=str(chosen.get("provider") or ""),
+                model=str(chosen.get("model") or ""),
+                effort=str(chosen.get("reasoningEffort") or ""),
+            ))
+        rows.sort(key=lambda row: (not row.running, -row.updated_at))
+        return rows
+
+    def running(self) -> list[Running]:
+        """只挑 running=true 的会话：列表里躺着的历史会话没有中断的意义。"""
+        rows = [Running(session_id=row.session_id, title=row.title, updated_at=row.updated_at)
+                for row in self.sessions() if row.running]
         rows.sort(key=lambda row: row.updated_at)
         return rows
 
@@ -195,6 +236,10 @@ def landed(page: dict, request_id: str) -> bool:
 
 def running(port: int, token: str, **kwargs) -> list[Running]:
     return _client(port, token, **kwargs).running()
+
+
+def sessions(port: int, token: str, **kwargs) -> list[Session]:
+    return _client(port, token, **kwargs).sessions()
 
 
 def prompt(port: int, token: str, session_id: str, text: str, *,

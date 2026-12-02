@@ -1,0 +1,158 @@
+"""会话控制面的纯逻辑：目录解析、能不能换、wire 形状、错误话术。"""
+import unittest
+from types import SimpleNamespace
+
+from dshconsole import control
+
+
+def _catalog():
+    return {
+        "default": {"provider": "deepseek-official", "model": "deepseek-flash",
+                    "reasoningEffort": "high"},
+        "routableProviders": ["deepseek-official"],
+        "groups": [
+            {
+                "id": "deepseek-official",
+                "name": "DeepSeek",
+                "models": [
+                    {"id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash",
+                     "reasoning": {"efforts": [{"id": "off"}, {"id": "low"}, {"id": "high"}],
+                                   "defaultEffort": "high"}},
+                    {"id": "deepseek-v4-pro", "name": "DeepSeek-V4-Pro",
+                     "reasoning": {"efforts": [{"id": "max"}]}},
+                ],
+            },
+            {"id": "other", "name": "", "models": [{"id": "m-1"}]},
+        ],
+        "failures": ["provider x 没登上"],
+    }
+
+
+class FakeClient:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def _rpc(self, endpoint, args):
+        self.calls.append((endpoint, args))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+class ParseCatalogTests(unittest.TestCase):
+    def test_reads_default_groups_and_efforts(self):
+        book = control.parse_catalog(_catalog())
+        self.assertEqual(book["default"]["model"], "deepseek-flash")
+        self.assertEqual([group.id for group in book["groups"]], ["deepseek-official", "other"])
+        first = book["groups"][0]
+        self.assertEqual(first.name, "DeepSeek")
+        self.assertEqual([model.id for model in first.models],
+                         ["deepseek-flash", "deepseek-v4-pro"])
+        flash = first.models[0]
+        self.assertEqual(flash.efforts, ("off", "low", "high"))
+        self.assertEqual(flash.default_effort, "high")
+        self.assertEqual(book["failures"], ["provider x 没登上"])
+
+    def test_missing_keys_never_crash(self):
+        book = control.parse_catalog({})
+        self.assertIsNone(book["default"])
+        self.assertEqual(book["groups"], [])
+        self.assertEqual(book["failures"], [])
+
+    def test_non_dict_is_treated_as_empty(self):
+        book = control.parse_catalog(None)          # type: ignore[arg-type]
+        self.assertEqual((book["default"], book["groups"], book["failures"]), (None, [], []))
+
+    def test_models_without_id_and_empty_groups_are_dropped(self):
+        book = control.parse_catalog({"groups": [
+            {"id": "g", "models": [{"name": "没 id"}, {"id": "ok"}]},
+            {"id": "empty", "models": []},
+            "不是字典",
+        ]})
+        self.assertEqual([group.id for group in book["groups"]], ["g"])
+        self.assertEqual([model.id for model in book["groups"][0].models], ["ok"])
+
+    def test_group_and_model_fall_back_to_ids(self):
+        book = control.parse_catalog({"groups": [{"id": "g", "models": [{"id": "m"}]}]})
+        self.assertEqual(book["groups"][0].name, "g")
+        self.assertEqual(book["groups"][0].models[0].label, "m")
+
+
+class MaySwitchTests(unittest.TestCase):
+    def test_running_session_is_refused_with_a_reason(self):
+        ok, why = control.may_switch(SimpleNamespace(running=True))
+        self.assertFalse(ok)
+        self.assertIn("下一轮", why)
+
+    def test_idle_session_may_switch(self):
+        self.assertEqual(control.may_switch(SimpleNamespace(running=False)), (True, ""))
+
+
+class SelectBodyTests(unittest.TestCase):
+    def test_empty_effort_leaves_the_field_out(self):
+        body = control.select_body("session-a", "deepseek-official", "deepseek-flash")
+        self.assertEqual(body, {"request": {"sessionId": "session-a",
+                                            "provider": "deepseek-official",
+                                            "model": "deepseek-flash"}})
+
+    def test_effort_is_passed_through(self):
+        body = control.select_body("s", "p", "m", "max")
+        self.assertEqual(body["request"]["reasoningEffort"], "max")
+
+    def test_missing_parts_are_refused_before_the_call(self):
+        for args in (("", "p", "m"), ("s", "", "m"), ("s", "p", "")):
+            with self.assertRaises(control.ControlError):
+                control.select_body(*args)
+
+
+class SelectTests(unittest.TestCase):
+    def test_returns_the_normalised_selection(self):
+        client = FakeClient([{"selected": {"provider": "p", "model": "m",
+                                          "reasoningEffort": "high"}}])
+        selected = control.select(client, "s", "p", "m", "high")
+        self.assertEqual(selected["model"], "m")
+        self.assertEqual(client.calls, [("session/selectModel",
+                                         {"request": {"sessionId": "s", "provider": "p",
+                                                      "model": "m", "reasoningEffort": "high"}})])
+
+    def test_gateway_error_becomes_one_sentence(self):
+        client = FakeClient([RuntimeError("boundary validation")])
+        with self.assertRaises(control.ControlError) as caught:
+            control.select(client, "s", "p", "m")
+        self.assertIn("换模型没成功", str(caught.exception))
+
+    def test_a_reply_without_selected_counts_as_failure(self):
+        client = FakeClient([{}])
+        with self.assertRaises(control.ControlError) as caught:
+            control.select(client, "s", "p", "m")
+        self.assertIn("按失败算", str(caught.exception))
+
+
+class CatalogTests(unittest.TestCase):
+    def test_reads_with_no_arguments(self):
+        client = FakeClient([_catalog()])
+        book = control.catalog(client)
+        self.assertEqual(client.calls, [("session/modelCatalog", {})])
+        self.assertEqual(book["groups"][0].models[0].id, "deepseek-flash")
+
+    def test_failure_is_wrapped(self):
+        client = FakeClient([RuntimeError("连不上")])
+        with self.assertRaises(control.ControlError) as caught:
+            control.catalog(client)
+        self.assertIn("读不到模型目录", str(caught.exception))
+
+
+class EffortAndSummaryTests(unittest.TestCase):
+    def test_models_without_reasoning_get_a_single_blank_choice(self):
+        self.assertEqual(control.effort_choices(control.Model(id="m", name="M")), ("",))
+
+    def test_summary_shows_provider_and_effort(self):
+        self.assertEqual(control.summary({"provider": "p", "model": "m", "reasoningEffort": "max"}),
+                         "m（p） · max")
+        self.assertEqual(control.summary({"provider": "", "model": "m"}), "m")
+
+
+if __name__ == "__main__":
+    unittest.main()

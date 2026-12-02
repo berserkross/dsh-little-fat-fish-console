@@ -12,7 +12,7 @@ try:
 except Exception as exc:  # noqa: BLE001 - 缺 GUI 依赖时跳过
     raise unittest.SkipTest("无法导入 GUI：" + str(exc))
 
-from dshconsole import adopt, bootstrap, inbox, portal, psrun, sessions, snapshot, status, tasks
+from dshconsole import adopt, bootstrap, control, inbox, portal, psrun, sessions, snapshot, status, tasks
 
 FAKE_BIN_JS = r"C:\自检\node_modules\@deepseek-ai\dsh\lib\bin.js"
 
@@ -88,6 +88,9 @@ class FakeApp:
 
     def _health_dialog(self, items):
         self.health_items = list(items)
+
+    def _control_dialog(self, rows, book):
+        self.dialog_args = (rows, book)
 
     def refresh(self, force=False):
         self.refreshed += 1
@@ -722,12 +725,12 @@ class AutoRefreshTests(unittest.TestCase):
         self.assertFalse(app._refreshing)
 
 
-class InterruptSessionsTests(unittest.TestCase):
-    """中断会话：列出来的才动手，一个失败不影响其余，读完刷新状态。"""
+class InterruptAllTests(unittest.TestCase):
+    """托盘与手机的一次性入口：在跑的会话一起中断，一个失败不影响其余。"""
 
     app_cls = dsh_gui.ConsoleApp
 
-    def _app(self, rows, picked=None):
+    def _app(self, rows):
         app = FakeApp()
         app._sessions_running = lambda: rows
         app.cancelled = []
@@ -737,8 +740,6 @@ class InterruptSessionsTests(unittest.TestCase):
             return [(sid, "已中断") for sid in ids]
 
         app._sessions_cancel = cancel
-        app._pick_sessions = lambda rows: picked
-        app._ask_main = lambda fn, *args: fn(*args)
         return app
 
     @staticmethod
@@ -746,11 +747,11 @@ class InterruptSessionsTests(unittest.TestCase):
         return [sessions.Running(session_id=sid, title=title, updated_at=0)
                 for sid, title in pairs]
 
-    def test_nothing_running_says_so_instead_of_opening_a_dialog(self):
+    def test_nothing_to_interrupt_says_so(self):
         app = self._app([])
-        app._ask_main = lambda *a: self.fail("没有会话就不该弹窗")
-        self.app_cls._interrupt_sessions(app)
-        self.assertTrue(any("没有正在进行的会话" in line for line in app.logged))
+        self.app_cls._interrupt_all(app)
+        self.assertEqual(app.cancelled, [])
+        self.assertTrue(any("没有正在进行" in line for line in app.logged))
 
     def test_interrupt_all_cancels_every_listed_session(self):
         app = self._app(self._rows(("session-a", "写文档"), ("b", "跑测试")))
@@ -759,18 +760,6 @@ class InterruptSessionsTests(unittest.TestCase):
         self.assertTrue(any("写文档" in line and "已中断" in line for line in app.logged))
         self.assertTrue(any("跑测试" in line and "已中断" in line for line in app.logged))
 
-    def test_only_the_picked_sessions_are_cancelled(self):
-        app = self._app(self._rows(("a", "一"), ("b", "二")), picked=["b"])
-        self.app_cls._interrupt_sessions(app)
-        self.assertEqual(app.cancelled, ["b"])
-
-    def test_cancelling_nothing_is_logged_as_cancelled(self):
-        app = self._app(self._rows(("a", "一")), picked=None)
-        app._ask_main = lambda *a: None
-        self.app_cls._interrupt_sessions(app)
-        self.assertEqual(app.cancelled, [])
-        self.assertTrue(any("已取消" in line for line in app.logged))
-
     def test_unreadable_list_is_reported_not_swallowed(self):
         app = self._app([])
 
@@ -778,13 +767,61 @@ class InterruptSessionsTests(unittest.TestCase):
             raise sessions.SessionsError("连不上 http://127.0.0.1:3080")
 
         app._sessions_running = boom
-        self.app_cls._interrupt_sessions(app)
+        self.app_cls._interrupt_all(app)
         self.assertTrue(any("读不到会话列表" in line for line in app.logged))
 
     def test_status_is_refreshed_after_cancelling(self):
-        app = self._app(self._rows(("a", "一")), picked=["a"])
-        self.app_cls._interrupt_sessions(app)
+        app = self._app(self._rows(("a", "一")))
+        self.app_cls._interrupt_all(app)
         self.assertEqual(app.refreshed, 1)
+
+
+class ControlCenterTests(unittest.TestCase):
+    """对话控制：读不到会话不开窗；目录读不到也要能中断和投话。"""
+
+    app_cls = dsh_gui.ConsoleApp
+
+    def _app(self, rows):
+        app = FakeApp()
+        app._sessions_list = lambda: rows
+        app._inbox_client = lambda: object()
+        app.opened = []
+        app._ask_main = lambda fn, *args: app.opened.append(args)
+        return app
+
+    @staticmethod
+    def _rows(*pairs):
+        return [sessions.Session(session_id=sid, title=title, running=running, updated_at=0)
+                for sid, title, running in pairs]
+
+    def test_rows_and_catalog_reach_the_window(self):
+        rows = self._rows(("a", "写文档", True), ("b", "看文档", False))
+        book = {"default": None, "groups": [], "failures": []}
+        app = self._app(rows)
+        with mock.patch.object(control, "catalog", return_value=book):
+            self.app_cls._control_center(app)
+        self.assertEqual(len(app.opened), 1)
+        self.assertEqual(app.opened[0], (rows, book))
+
+    def test_unreadable_list_opens_nothing(self):
+        app = self._app([])
+
+        def boom():
+            raise sessions.SessionsError("连不上 http://127.0.0.1:3080")
+
+        app._sessions_list = boom
+        self.app_cls._control_center(app)
+        self.assertEqual(app.opened, [])
+        self.assertTrue(any("读不到会话列表" in line for line in app.logged))
+
+    def test_catalog_failure_still_opens_with_empty_book(self):
+        rows = self._rows(("a", "写文档", True))
+        app = self._app(rows)
+        with mock.patch.object(control, "catalog", side_effect=control.ControlError("读不到模型目录：boom")):
+            self.app_cls._control_center(app)
+        self.assertEqual(len(app.opened), 1)
+        self.assertEqual(app.opened[0][1]["groups"], [])
+        self.assertTrue(any("换模型先放着" in line for line in app.logged))
 
 
 class SupplyMessageTests(unittest.TestCase):

@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 import customtkinter as ctk
 from PIL import Image
 
-from dshconsole import (actions, addresses, adopt, autostart, bootstrap, bridge, children, config,
+from dshconsole import (actions, addresses, adopt, autostart, bootstrap, bridge, children, config, control,
                         diagnostics, errors, health, inbox, journal, logtail, phone, pkill, portal, probe,
                         psrun, resources, sessions,
                         single, snapshot, status,
@@ -119,7 +119,7 @@ ACTION_GROUPS: tuple = (
         ("⚙", "切换 Web 端口…", "on_change_port"),
         ("■", "关闭 DSH", "on_stop"),
         ("⚑", "开机自启动：关", "on_toggle_autostart"),
-        ("⏹", "中断会话…", "on_interrupt_sessions"),
+        ("⏹", "对话控制…", "on_control_center"),
     )),
     ("手机访问", (
         ("▦", "手机访问二维码", "on_phone_access"),
@@ -488,6 +488,7 @@ class ConsoleApp(ctk.CTk):
         # 会话读写的注入点：自检用替身，不打真实的 3080
         self._sessions_running = lambda: sessions.running(PORT, self._session_token())
         self._sessions_cancel = lambda ids: sessions.cancel(PORT, self._session_token(), ids)
+        self._sessions_list = lambda: sessions.sessions(PORT, self._session_token())
         # 补一句话用同一个 token 通道；回执看板留着最近这些条，不落盘
         self._inbox_client = lambda: sessions.Client(PORT, self._session_token())
         self._receipts: list = []
@@ -1883,133 +1884,260 @@ class ConsoleApp(ctk.CTk):
     def _on_log_overlay_closed(self) -> None:
         self._log_overlay = None
 
-    def on_interrupt_sessions(self) -> None:
-        """中断会话：先把正在跑的列出来，选定了才动手。"""
-        self._submit("中断会话", self._interrupt_sessions)
-
-    def _interrupt_sessions(self) -> None:
+    def _interrupt_all(self) -> None:
+        """手机端与托盘的一次性入口：把所有正在跑的会话一起中断。"""
         try:
             rows = self._sessions_running()
         except Exception as exc:      # noqa: BLE001 - 读不到就说清读不到
             self.log_async(f"读不到会话列表：{exc}")
             return
         if not rows:
-            self.log_async("没有正在进行的会话，不用中断。")
+            self.log_async("没有正在进行的会话，不必中断。")
             return
-        self.log_async(f"正在进行的会话 {len(rows)} 个，等你选。")
-        picked = self._ask_main(self._pick_sessions, rows)
-        if not picked:
-            self.log_async("已取消：没有中断任何会话。")
+        try:
+            results = self._sessions_cancel([row.session_id for row in rows])
+        except Exception as exc:      # noqa: BLE001
+            self.log_async(f"中断失败：{exc}")
             return
-        titles = {row.session_id: row.title for row in rows}
-        for session_id, result in self._sessions_cancel(list(picked)):
-            self.log_async(f"{(titles.get(session_id) or session_id)[:40]}：{result}")
-        self.refresh(force=True)
+        for row in rows:
+            detail = next((text for sid, text in results if sid == row.session_id), "")
+            self.log_async(f"{row.title[:40]}：{detail or '已中断'}")
+        self.refresh()
 
-    def _interrupt_all(self) -> None:
-        """手机端「中断」：等同弹窗里的「中断全部」，不必在手机上勾选。"""
-        rows = self._sessions_running()
-        if not rows:
-            self.log_async("没有正在进行的会话，不用中断。")
-            return
-        titles = {row.session_id: row.title for row in rows}
-        for session_id, result in self._sessions_cancel([row.session_id for row in rows]):
-            self.log_async(f"{(titles.get(session_id) or session_id)[:40]}：{result}")
+    def on_control_center(self) -> None:
+        """对话控制：中断、投话、换模型都从这一个窗口进。"""
+        self._submit("对话控制", self._control_center)
 
-    def _pick_sessions(self, rows: list) -> list[str] | None:
-        """勾选要中断的会话（主线程弹窗）。返回会话号列表；关窗或取消返回 None。"""
-        answer: dict = {}
+    def _control_center(self) -> None:
+        """先取会话与模型目录，再开窗；两样取不到都只说清、不假装成功。"""
+        try:
+            rows = self._sessions_list()
+        except Exception as exc:      # noqa: BLE001 - 读不到就说清读不到
+            self.log_async(f"读不到会话列表：{exc}")
+            return
+        try:
+            book = control.catalog(self._inbox_client())
+        except Exception as exc:      # noqa: BLE001 - 目录读不到只影响换模型
+            self.log_async(f"{exc}；换模型先放着，中断和投话还能用。")
+            book = {"default": None, "groups": [], "failures": []}
+        self._ask_main(self._control_dialog, rows, book)
+
+    def _control_dialog(self, rows: list, book: dict, *, modal: bool = True) -> None:
+        """对话控制窗（主线程）：上面是会话，下面是动作。
+
+        换模型只对空闲会话开放：网关写的是「下一轮选择」，跑着的会话改了也不会影响当前
+        这一轮，与其让人以为立刻生效，不如先禁掉并写明原因。
+        """
+        pairs = []                       # (provider, Model) —— 下拉里显示 label，回查用
+        for group in book["groups"]:
+            for item in group.models:
+                pairs.append((group.id, item))
+        by_label = {item.label: (provider, item) for provider, item in pairs}
+
         win = ctk.CTkToplevel(self)
-        win.title("中断会话")
-        win.geometry("640x440")
+        win.title("对话控制")
+        win.geometry("780x760")
         win.configure(fg_color=BG)
         win.transient(self)
-        head = ctk.CTkLabel(win, text=f"正在进行的会话（{len(rows)}）", font=_font(14, True),
-                            text_color=TEXT, anchor="w")
-        head.pack(fill="x", padx=18, pady=(16, 4))
-        ctk.CTkLabel(win, text="勾一个或多个；「中断全部」等于全勾。中断只作用在正在跑的这一轮，"
-                               "会话本身和它的记录都还在。刷新会重读一次列表。",
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(2, weight=1)
+        ctk.CTkLabel(win, text="对话控制", font=_font(16, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 2))
+        ctk.CTkLabel(win, text="只作用于这台机器上的 DSH：中断当前一轮、往会话里投一句话、"
+                               "换下一轮用的模型。不新建会话、不代答审批。",
                      font=_font(10), text_color=DIM, anchor="w", justify="left",
-                     wraplength=580).pack(fill="x", padx=18, pady=(0, 8))
-        body = ctk.CTkScrollableFrame(win, fg_color=CARD, corner_radius=CARD_RADIUS, height=250)
-        body.pack(fill="both", expand=True, padx=18)
-        boxes: list = []
-        bar = ctk.CTkFrame(win, fg_color="transparent")
-        bar.pack(fill="x", padx=18, pady=12)
+                     wraplength=720).grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 8))
 
-        def finish(ids) -> None:
-            answer["ids"] = ids
-            win.destroy()
+        holder = tk.Frame(win, height=300, bg=BG, highlightthickness=0)
+        holder.grid(row=2, column=0, sticky="nsew", padx=20)
+        holder.pack_propagate(False)
+        body = ctk.CTkScrollableFrame(holder, fg_color=CARD, corner_radius=CARD_RADIUS)
+        body.pack(fill="both", expand=True)
 
-        def check_all() -> None:
-            for _session_id, var in boxes:
-                var.set(True)
+        choice = {"sid": rows[0].session_id if rows else ""}
+        buttons: dict = {}
+
+        def current():
+            for row in rows:
+                if row.session_id == choice["sid"]:
+                    return row
+            return None
+
+        def pick(session_id: str) -> None:
+            choice["sid"] = session_id
+            repaint()
 
         def fill(rows_now: list) -> None:
-            """重新铺一遍列表：刷新后旧的勾选一律作废，免得对着过期会话动手。"""
+            rows[:] = rows_now
             for child in body.winfo_children():
                 child.destroy()
-            boxes.clear()
+            buttons.clear()
             if not rows_now:
-                ctk.CTkLabel(body, text="现在没有正在进行的会话。", font=_font(11),
-                             text_color=DIM, anchor="w").pack(anchor="w", padx=10, pady=14)
-            for row in rows_now:
-                when = (time.strftime("%m-%d %H:%M", time.localtime(row.updated_at / 1000))
-                        if row.updated_at else "时间未知")
-                var = ctk.BooleanVar(value=False)
-                ctk.CTkCheckBox(body, text=f"{row.title[:40]}　·　{when}", variable=var,
-                                font=_font(11), text_color=TEXT, fg_color=PRIMARY,
-                                hover_color=PRIMARY_HOVER, checkbox_width=18,
-                                checkbox_height=18).pack(anchor="w", padx=10, pady=5)
-                boxes.append((row.session_id, var))
-            head.configure(text=f"正在进行的会话（{len(rows_now)}）")
-            all_btn.configure(text=f"中断全部（{len(rows_now)}）")
-
-        def refreshed(rows_now) -> None:
-            refresh_btn.configure(state="normal", text="刷新")
-            if rows_now is None:
+                ctk.CTkLabel(body, text="一个会话都没有：DSH 那边还没建过会话。", font=_font(11),
+                             text_color=FAINT, anchor="w").pack(fill="x", padx=12, pady=14)
+                repaint()
                 return
-            fill(rows_now)
-            self.log_async(f"会话列表已刷新：{len(rows_now)} 个正在进行。")
+            for row in rows_now:
+                dot = "● 运行中" if row.running else "○ 空闲"
+                text = f"{dot}   {row.title[:28]}   ·   {row.selection}"
+                button = ctk.CTkButton(body, text=text, anchor="w", height=30,
+                                       fg_color=CARD2, hover_color=CHIP_HOVER,
+                                       text_color=TEXT if row.running else DIM,
+                                       font=_font(11),
+                                       command=lambda sid=row.session_id: pick(sid))
+                button.pack(fill="x", padx=8, pady=3)
+                buttons[row.session_id] = button
+            repaint()
 
-        def refresh() -> None:
-            refresh_btn.configure(state="disabled", text="刷新中…")
+        def repaint() -> None:
+            row = current()
+            for sid, button in buttons.items():
+                button.configure(fg_color=CARD2 if sid == choice["sid"] else CARD)
+            if row is None:
+                for widget in (switch_btn, interrupt_btn, inject_btn):
+                    widget.configure(state="disabled")
+                return
+            ok, why = control.may_switch(row)
+            switch_btn.configure(state="normal" if ok and by_label else "disabled")
+            interrupt_btn.configure(state="normal" if row.running else "disabled")
+            inject_btn.configure(state="normal" if any(item.running for item in rows) else "disabled")
+            chosen = row.model
+            if chosen:
+                match = next((item for _p, item in pairs if item.id == chosen), None)
+                if match is not None:
+                    model_menu.set(match.label)
+                    sync_effort(match)
+                    if row.effort and row.effort in control.effort_choices(match):
+                        effort_menu.set(row.effort)      # 会话当前用的强度，不是模型默认值
+            hint.configure(text=why or "换模型写的是下一轮的选择；跑着的会话要等这一轮结束。")
+
+        def sync_effort(item) -> None:
+            choices = control.effort_choices(item)
+            effort_menu.configure(values=[value or "默认" for value in choices])
+            effort_menu.set((item.default_effort or "") or (choices[0] or "默认"))
+            effort_menu.configure(state="normal" if len(choices) > 1 else "disabled")
+
+        actions = ctk.CTkFrame(win, fg_color=CARD, corner_radius=CARD_RADIUS)
+        actions.grid(row=3, column=0, sticky="ew", padx=20, pady=(10, 0))
+        actions.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(actions, text="下一轮的模型", font=_font(10), text_color=FAINT,
+                     anchor="w").grid(row=0, column=0, sticky="w", padx=(14, 8), pady=(12, 0))
+        model_menu = ctk.CTkOptionMenu(actions, values=[item.label for _p, item in pairs] or ["（读不到目录）"],
+                                       width=250, height=30, fg_color=CHIP, button_color=CHIP_HOVER,
+                                       text_color=TEXT, font=_font(11),
+                                       command=lambda _v: sync_effort(by_label[_v][1]) if _v in by_label else None)
+        model_menu.grid(row=0, column=1, sticky="w", pady=(12, 0))
+        ctk.CTkLabel(actions, text="思考强度", font=_font(10), text_color=FAINT,
+                     anchor="w").grid(row=0, column=2, sticky="w", padx=(14, 8), pady=(12, 0))
+        effort_menu = ctk.CTkOptionMenu(actions, values=["默认"], width=110, height=30,
+                                        fg_color=CHIP, button_color=CHIP_HOVER, text_color=TEXT,
+                                        font=_font(11))
+        effort_menu.grid(row=0, column=3, sticky="w", pady=(12, 0))
+        switch_btn = ctk.CTkButton(actions, text="换模型", width=96, height=30, fg_color=PRIMARY,
+                                   hover_color=PRIMARY_HOVER, text_color=TEXT, font=_font(11),
+                                   command=lambda: do_switch())
+        switch_btn.grid(row=0, column=4, padx=(12, 14), pady=(12, 0))
+
+        hint = ctk.CTkLabel(actions, text="", font=_font(10), text_color=DIM, anchor="w",
+                            justify="left", wraplength=700)
+        hint.grid(row=1, column=0, columnspan=5, sticky="ew", padx=14, pady=(6, 0))
+        rowbar = ctk.CTkFrame(actions, fg_color="transparent")
+        rowbar.grid(row=2, column=0, columnspan=5, sticky="ew", padx=14, pady=(8, 12))
+        interrupt_btn = ctk.CTkButton(rowbar, text="中断这一轮", width=120, height=32, fg_color=RED,
+                                      hover_color=RED_DARK, text_color=TEXT, font=_font(11),
+                                      command=lambda: do_interrupt())
+        interrupt_btn.pack(side="left")
+        inject_btn = ctk.CTkButton(rowbar, text="注入一句话…", width=130, height=32, fg_color=CHIP,
+                                   hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                                   text_color=TEXT, font=_font(11), command=lambda: do_inject())
+        inject_btn.pack(side="left", padx=8)
+        ctk.CTkButton(rowbar, text="刷新", width=76, height=32, fg_color=CHIP,
+                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                      text_color=TEXT, font=_font(11), command=lambda: reload()).pack(side="right")
+        ctk.CTkButton(rowbar, text="关闭", width=76, height=32, fg_color=CHIP,
+                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                      text_color=TEXT, font=_font(11), command=win.destroy).pack(side="right", padx=8)
+
+        def do_switch() -> None:
+            row = current()
+            if row is None:
+                return
+            ok, why = control.may_switch(row)
+            if not ok:
+                hint.configure(text=why)
+                return
+            picked = by_label.get(model_menu.get())
+            if picked is None:
+                hint.configure(text="先在下拉里选一个模型（目录没读到时换不了）。")
+                return
+            provider, item = picked
+            choices = control.effort_choices(item)
+            effort = "" if len(choices) == 1 else effort_menu.get()
+            if effort == "默认":
+                effort = ""
+            switch_btn.configure(state="disabled", text="换…")
+
+            def done(selected, error) -> None:
+                switch_btn.configure(state="normal", text="换模型")
+                if error:
+                    hint.configure(text=error[:120])
+                    return
+                text = control.summary(selected)
+                hint.configure(text=f"已换成 {text}（下一轮生效）")
+                self.log_async(f"{row.title[:30]} 的下一轮模型换成 {text}")
 
             def work() -> None:
                 try:
-                    rows_now = self._sessions_running()
-                except Exception as exc:      # noqa: BLE001 - 读不到就说清读不到
-                    self.log_async(f"刷新会话列表失败：{exc}")
-                    rows_now = None
-                self._post(refreshed, rows_now)
+                    selected = control.select(self._inbox_client(), row.session_id,
+                                              provider, item.id, effort)
+                except Exception as exc:      # noqa: BLE001 - 失败原因原样给用户
+                    self.log_async(str(exc))
+                    self._post(done, None, str(exc))
+                    return
+                self._post(done, selected, "")
 
-            threading.Thread(target=work, daemon=True, name="dsh-sessions-refresh").start()
+            threading.Thread(target=work, daemon=True, name="dsh-control-switch").start()
 
-        ctk.CTkButton(bar, text="全选", width=76, height=32, fg_color=CHIP,
-                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
-                      text_color=TEXT, font=_font(11), command=check_all).pack(side="left")
-        refresh_btn = ctk.CTkButton(bar, text="刷新", width=76, height=32, fg_color=CHIP,
-                                    hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
-                                    text_color=TEXT, font=_font(11), command=refresh)
-        refresh_btn.pack(side="left", padx=8)
-        all_btn = ctk.CTkButton(bar, text=f"中断全部（{len(rows)}）", width=140, height=32,
-                                fg_color=RED, hover_color=RED_DARK, text_color=TEXT,
-                                font=_font(11),
-                                command=lambda: finish([sid for sid, _v in boxes]))
-        all_btn.pack(side="left")
-        ctk.CTkButton(bar, text="中断所选", width=104, height=32, fg_color=PRIMARY,
-                      hover_color=PRIMARY_HOVER, text_color=TEXT, font=_font(11),
-                      command=lambda: finish([sid for sid, var in boxes if var.get()])
-                      ).pack(side="right")
-        ctk.CTkButton(bar, text="取消", width=76, height=32, fg_color=CHIP,
-                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
-                      text_color=TEXT, font=_font(11),
-                      command=lambda: finish(None)).pack(side="right", padx=8)
-        fill(rows)
-        win.protocol("WM_DELETE_WINDOW", lambda: finish(None))
-        win.grab_set()
-        self.wait_window(win)
-        return answer.get("ids")
+        def do_interrupt() -> None:
+            row = current()
+            if row is None or not row.running:
+                hint.configure(text="这个会话现在没在跑，没什么可中断的。")
+                return
+            interrupt_btn.configure(state="disabled", text="中断…")
+
+            def done(results) -> None:
+                interrupt_btn.configure(text="中断这一轮")
+                for _sid, text in results:
+                    self.log_async(f"{row.title[:40]}：{text}")
+                hint.configure(text="已发出中断；点「刷新」看状态。")
+
+            def work() -> None:
+                try:
+                    results = self._sessions_cancel([row.session_id])
+                except Exception as exc:      # noqa: BLE001
+                    self.log_async(f"中断失败：{exc}")
+                    self._post(done, [(row.session_id, f"失败：{exc}")])
+                    return
+                self._post(done, results)
+
+            threading.Thread(target=work, daemon=True, name="dsh-control-interrupt").start()
+
+        def do_inject() -> None:
+            running = [row for row in rows if row.running]
+            if not running:
+                hint.configure(text="没有正在跑的会话，没地方补话。")
+                return
+            self._supply_dialog(running, preselect=choice["sid"])
+
+        def reload() -> None:
+            win.destroy()
+            self._submit("对话控制", self._control_center)
+
+        fill(list(rows))
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+        if modal:                 # 自检要能开完就查，不在这里卡住等用户关窗
+            win.grab_set()
+            self.wait_window(win)
 
     def on_supply_message(self) -> None:
         """补一句话：网页卡住时，从控制台把内容投进正在跑的会话。"""
@@ -2026,7 +2154,7 @@ class ConsoleApp(ctk.CTk):
             return
         self._ask_main(self._supply_dialog, rows)
 
-    def _supply_dialog(self, rows: list) -> None:
+    def _supply_dialog(self, rows: list, preselect: str = "") -> None:
         """投递窗（主线程）：选会话、写内容、投递，下面就是回执看板。
 
         版式用 grid 而不是 pack：回执看板独占唯一可拉伸的一行，窗口再矮也不会像
@@ -2055,7 +2183,8 @@ class ConsoleApp(ctk.CTk):
         holder.pack_propagate(False)
         body = ctk.CTkScrollableFrame(holder, fg_color=CARD, corner_radius=CARD_RADIUS, height=88)
         body.pack(fill="both", expand=True)
-        picked = ctk.StringVar(value=rows[-1].session_id)
+        known = {row.session_id for row in rows}
+        picked = ctk.StringVar(value=preselect if preselect in known else rows[-1].session_id)
         for row in rows:
             when = (time.strftime("%m-%d %H:%M", time.localtime(row.updated_at / 1000))
                     if row.updated_at else "时间未知")
@@ -3507,13 +3636,27 @@ def selftest() -> int:
             child.destroy()
     app.update()
 
+    # 对话控制窗：三个动作按钮必须真画出来（颜色/常量写错时窗照弹、按钮会缺席）。
+    ctrl_rows = [sessions.Session(session_id="selftest", title="自检会话",
+                                  running=False, updated_at=0)]
+    ctrl_book = {"default": None, "failures": [], "groups": [
+        control.Group(id="p", name="P", models=(control.Model(id="m", name="自检模型"),))]}
+    app._control_dialog(ctrl_rows, ctrl_book, modal=False)
+    app.update()
+    ok_control = all(_has_button(app, text) for text in
+                     ("中断这一轮", "注入一句话…", "换模型"))
+    for child in app.winfo_children():
+        if isinstance(child, ctk.CTkToplevel):
+            child.destroy()
+    app.update()
+
     app.after(200, app.destroy)
     app.mainloop()
     ok = all([ok_qr, ok_clear, ok_adopt_shown, ok_adopt_hidden, ok_trim, ok_addr,
               ok_ring, ok_primary, ok_primary_deg, ok_menu, ok_overlay_open,
               ok_overlay_closed, ok_rows, log_expanded, ok_phone_on,
               ok_toggle_label, ok_fit, ok_primary_full, ok_empty, ok_glass,
-              ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env])
+              ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env, ok_control])
     marker = Path(os.environ.get("TEMP", ".")) / "dsh-gui-selftest.txt"
     marker.write_text(
         f"OK {time.strftime('%Y-%m-%d %H:%M:%S')} qr={ok_qr} clear={ok_clear} "
@@ -3525,7 +3668,7 @@ def selftest() -> int:
         f"groups={groups} columns={columns} fit={ok_fit} "
         f"phone_on={ok_phone_on} toggle_label={ok_toggle_label} "
         # 以下是批次 F 追加的字段（旧字段名与顺序不动）
-        f"env={ok_env} "
+        f"env={ok_env} control={ok_control} "
         f"primary_full={ok_primary_full} rows={rows_shown} rows_lines={rows_lines} "
         f"rows_ok={ok_rows} empty_state={ok_empty} glass={ok_glass} fit_full={ok_fit_full} "
         f"hero_art={widgets.art_image('hero') is not None} "
