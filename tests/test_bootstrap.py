@@ -85,3 +85,56 @@ def test_lines_say_where_the_bundled_node_is(tmp_path):
 def test_lines_warn_when_no_bundled_node(tmp_path):
     rows = bootstrap.probe(root=tmp_path, which=lambda name: "/x/" + name, version=lambda command, timeout=5.0: "v9")
     assert "包里没带" in "\n".join(bootstrap.lines(rows, root=tmp_path))
+
+
+def test_tailscale_args_accept_the_agreements_for_you(tmp_path):
+    argv = bootstrap.tailscale_args(tmp_path / "winget.exe")
+    assert argv[:4] == [str(tmp_path / "winget.exe"), "install", "--id", bootstrap.WINGET_ID]
+    assert "-e" in argv
+    assert "--accept-package-agreements" in argv and "--accept-source-agreements" in argv
+
+
+def test_msi_args_keep_a_progress_bar(tmp_path):
+    # /qb 不是全静默：用户得看得见进度，装完也不会自己弹到别的窗口里去。
+    msi = bootstrap.tailscale_msi(tmp_path)
+    assert msi == tmp_path / "tools" / "tailscale" / bootstrap.TAILSCALE_MSI_NAME
+    assert bootstrap.msi_args(msi) == ["msiexec", "/i", str(msi), "/qb"]
+
+
+def test_download_reuses_an_existing_msi(tmp_path):
+    dest = tmp_path / "a.msi"
+    dest.write_bytes(b"cached")
+
+    def opener(url, timeout=0):
+        raise AssertionError("已经有这个文件了，不该再下一遍")
+
+    assert bootstrap.download("https://example.invalid/a.msi", dest, opener=opener) == dest
+    assert dest.read_bytes() == b"cached"
+
+
+def test_download_writes_what_the_server_sends(tmp_path):
+    dest = tmp_path / "b.msi"
+
+    class Response:
+        left = b"payload"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, size=-1):
+            chunk, self.left = self.left, b""
+            return chunk
+
+    bootstrap.download("https://example.invalid/b.msi", dest,
+                       opener=lambda url, timeout=0: Response())
+    assert dest.read_bytes() == b"payload"
+
+
+def test_winget_is_reported_only_when_it_exists(monkeypatch):
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda name: r"C:\wg\winget.exe")
+    assert bootstrap.winget() == pathlib.Path(r"C:\wg\winget.exe")
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda name: None)
+    assert bootstrap.winget() is None

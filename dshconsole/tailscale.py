@@ -26,6 +26,7 @@ KNOWN_PATHS = (
 )
 TIMEOUT_STATUS = 10
 TIMEOUT_SERVE = 20
+TIMEOUT_LOGIN = 180   # 等用户在浏览器里点完授权，别比人快
 
 RUNNING = "Running"
 DAEMON_DOWN_STATES = frozenset({"NoState", "Stopped", "Starting"})
@@ -38,6 +39,7 @@ NOT_LOGGED_IN = "not_logged_in"
 NO_MAGICDNS = "no_magicdns"
 HTTPS_DISABLED = "https_disabled"
 SERVE_FAILED = "serve_failed"
+UP_FAILED = "up_failed"
 
 
 @dataclass(frozen=True)
@@ -262,6 +264,25 @@ def detect(*, spawn=None, which=shutil.which, probe=None) -> Detection:
     serve_result = _run([exe, "serve", "status", "--json"], TIMEOUT_STATUS, spawn)
     return Detection(cli=exe, facts=facts, serve=parse_serve_config(
         serve_result.stdout if serve_result.ok else ""))
+
+
+def up_argv(exe: str = TS_EXE) -> list[str]:
+    """登录用的命令行：tailscale up 会把登录地址打在输出里，也会自己开浏览器。"""
+    return [exe, "up"]
+
+
+def login(*, spawn=None, cli: str | None = None) -> Reason | None:
+    """让这台机器登进 tailnet：成功（或已经登着）返回 None，否则给可展示的原因。
+
+    没登录时 tailscale up 会等到用户点完浏览器授权才返回，所以超时给得比 serve 宽。
+    """
+    exe = find_cli() if cli is None else cli
+    if not exe:
+        return Reason(CLI_MISSING, "没找到 tailscale.exe")
+    result = _run(up_argv(exe), TIMEOUT_LOGIN, spawn)
+    if result.ok:
+        return None
+    return Reason(UP_FAILED, f"tailscale up 没成功：{result.why() or '未知原因'}")
 
 
 def enable_serve(port: int, *, scheme: str = "http", spawn=None, cli: str | None = None) -> Reason | None:

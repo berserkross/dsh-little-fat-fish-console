@@ -236,3 +236,27 @@ class DetectTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoginTests(unittest.TestCase):
+    """tailscale up 这一步：成功 / 失败 / 没 CLI 三种收尾。"""
+
+    def test_success_is_none_and_runs_up(self):
+        spawn = FakeSpawn({"up": (0, "Success.")})
+        self.assertIsNone(tailscale.login(spawn=spawn, cli="C:\\ts.exe"))
+        self.assertEqual(spawn.args_of("up"), [["C:\\ts.exe", "up"]])
+
+    def test_failure_carries_what_the_cli_said(self):
+        spawn = FakeSpawn({"up": (1, "Error: backend not running")})
+        reason = tailscale.login(spawn=spawn, cli="C:\\ts.exe")
+        self.assertEqual(reason.code, tailscale.UP_FAILED)
+        self.assertIn("backend not running", reason.text)
+
+    def test_without_cli_nothing_is_spawned(self):
+        spawn = FakeSpawn({})
+        reason = tailscale.login(spawn=spawn, cli="")
+        self.assertEqual(reason.code, tailscale.CLI_MISSING)
+        self.assertEqual(spawn.calls, [])
+
+if __name__ == "__main__":
+    unittest.main()

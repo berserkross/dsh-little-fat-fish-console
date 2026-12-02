@@ -11,6 +11,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,11 @@ PREFIX_NAME = "dsh-prefix"
 
 #: 要装的包名。
 NPM_PACKAGE = "@deepseek-ai/dsh"
+
+#: Tailscale：手机访问要它，但装它必须提权 —— 这里只提供「怎么装」的命令，不假装能静默装。
+WINGET_ID = "Tailscale.Tailscale"
+TAILSCALE_MSI_URL = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
+TAILSCALE_MSI_NAME = "tailscale-setup-amd64.msi"
 
 #: 探测清单：(显示名, 命令, 问版本的参数, 说明)。
 TOOLS = (
@@ -109,6 +115,40 @@ def install_args(root: Path, *, prefix: Path | None = None) -> list[str]:
         return [str(portable_node(root)), str(js), "install", "-g", NPM_PACKAGE,
                 "--prefix", str(prefix), "--no-fund", "--no-audit"]
     return ["npm", "install", "-g", NPM_PACKAGE, "--prefix", str(prefix), "--no-fund", "--no-audit"]
+
+
+def winget() -> Path | None:
+    """winget 在不在（Windows 10 1809+ 多半自带 App Installer）。"""
+    found = shutil.which("winget")
+    return Path(found) if found else None
+
+
+def tailscale_args(winget_exe: Path) -> list[str]:
+    """用 winget 装 Tailscale：装到系统里，所以要 UAC，弹窗由 winget/msiexec 自己带。"""
+    return [str(winget_exe), "install", "--id", WINGET_ID, "-e",
+            "--accept-package-agreements", "--accept-source-agreements"]
+
+
+def tailscale_msi(root: Path) -> Path:
+    """MSI 落在程序目录下（跟着程序走，不写 %TEMP%）。"""
+    return Path(root) / "tools" / "tailscale" / TAILSCALE_MSI_NAME
+
+
+def msi_args(msi: Path) -> list[str]:
+    """装 MSI：/qb 是带进度条的基本界面，不是全静默 —— 用户得看得见自己在装什么。"""
+    return ["msiexec", "/i", str(msi), "/qb"]
+
+
+def download(url: str, dest: Path, *, opener=None) -> Path:
+    """把 MSI 下下来；已经在就别重复下（重装时不会白等一遍）。"""
+    dest = Path(dest)
+    if dest.is_file() and dest.stat().st_size > 0:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fetch = opener or urllib.request.urlopen
+    with fetch(url, timeout=60) as response, open(dest, "wb") as handle:
+        shutil.copyfileobj(response, handle)
+    return dest
 
 
 def dsh_exe(root: Path, *, prefix: Path | None = None) -> Path:

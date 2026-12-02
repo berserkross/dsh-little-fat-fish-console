@@ -2600,6 +2600,14 @@ class ConsoleApp(ctk.CTk):
                             font=_font(9), text_color=DIM, anchor="w", justify="left",
                             wraplength=560)
         note.pack(anchor="w", padx=10, pady=(10, 6))
+        tail = config.detect_tailscale()
+        ctk.CTkLabel(body, text="Tailscale：" + (f"已装（{tail}）" if tail else "没装 —— 手机访问要它"),
+                     font=_font(10, True), text_color=TEXT if tail else AMBER, anchor="w",
+                     justify="left", wraplength=560).pack(anchor="w", padx=10, pady=(8, 0))
+        ctk.CTkLabel(body, text="装它要提权：winget 或官方 MSI 会弹 UAC，点「是」；装完还要在本机登录一次"
+                               "（会打开浏览器），手机上也装 Tailscale 并登录同一账号。",
+                     font=_font(9), text_color=FAINT, anchor="w", justify="left",
+                     wraplength=560).pack(anchor="w", padx=10, pady=(2, 6))
         bar = ctk.CTkFrame(win, fg_color="transparent")
         bar.grid(row=3, column=0, sticky="ew", padx=18, pady=(10, 16))
         has_node = any(row.name == "Node.js" and row.ok for row in rows)
@@ -2619,6 +2627,14 @@ class ConsoleApp(ctk.CTk):
             win.destroy()
             self._submit("装 DSH", lambda: self._install_dsh(root))
 
+        def install_tailscale() -> None:
+            win.destroy()
+            self._submit("装 Tailscale", lambda: self._install_tailscale(root))
+
+        def login_tailscale() -> None:
+            win.destroy()
+            self._submit("登录 Tailscale", self._tailscale_login)
+
         ctk.CTkButton(bar, text="复制安装命令", width=110, height=32, fg_color=CHIP,
                       hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
                       text_color=DIM, font=_font(11), command=copy_command).pack(side="right", padx=(0, 8))
@@ -2630,12 +2646,26 @@ class ConsoleApp(ctk.CTk):
             install_btn.configure(state="disabled")
             ctk.CTkLabel(bar, text="先补 Node.js / npm 才能装", font=_font(10),
                          text_color=AMBER).pack(side="left")
+
+        tail_bar = ctk.CTkFrame(win, fg_color="transparent")
+        tail_bar.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 16))
+        ctk.CTkButton(tail_bar, text="装 Tailscale", width=104, height=32, fg_color=PRIMARY,
+                      hover_color=PRIMARY_HOVER, text_color="#ffffff", font=_font(11, True),
+                      command=install_tailscale).pack(side="left")
+        ctk.CTkButton(tail_bar, text="登录 Tailscale", width=104, height=32, fg_color=CHIP,
+                      hover_color=CHIP_HOVER, border_width=1, border_color=BORDER,
+                      text_color=TEXT, font=_font(11),
+                      command=login_tailscale).pack(side="left", padx=(8, 0))
+        if not tail:
+            ctk.CTkLabel(tail_bar, text="先装再登录；两条路都会弹 UAC", font=_font(10),
+                         text_color=DIM).pack(side="left", padx=(10, 0))
         win.grab_set()
 
-    def _install_dsh(self, root: Path) -> None:
-        """在后台线程里跑安装，逐行把输出喂进日志 —— 慢的是网络，不是界面。"""
-        args = bootstrap.install_args(root)
-        self.log_async("开始装 DSH：" + " ".join(args))
+    def _run_streaming(self, args: list[str], root: Path, *, tag: str = "") -> int:
+        """跑一条安装命令，把它的每一行输出喂进日志 —— 慢的是网络和 UAC，不是界面。
+
+        返回退出码；连进程都起不来时返回 -1（调用方据此写「起不来」而不是「装失败」）。
+        """
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             proc = subprocess.Popen(args, cwd=str(root), stdout=subprocess.PIPE,
@@ -2643,19 +2673,66 @@ class ConsoleApp(ctk.CTk):
                                     errors="replace", creationflags=flags)
         except OSError as exc:
             self.log_async(f"装不上：起不来安装进程（{exc}）")
-            return
+            return -1
         assert proc.stdout is not None
         for line in proc.stdout:
             text = line.strip()
             if text:
-                self.log_async("[npm] " + text[:300])
-        code = proc.wait()
+                self.log_async((tag + " " if tag else "") + text[:300])
+        return proc.wait()
+
+    def _install_dsh(self, root: Path) -> None:
+        """在后台线程里跑安装，逐行把输出喂进日志。"""
+        args = bootstrap.install_args(root)
+        self.log_async("开始装 DSH：" + " ".join(args))
+        code = self._run_streaming(args, root, tag="[npm]")
         exe = bootstrap.dsh_exe(root)
         if code == 0 and exe.is_file():
             self.log_async(f"装好了：{exe}（就装在本程序目录里，不进全局 PATH）")
         else:
             self.log_async(f"没装成：npm 退出码 {code}"
                            + ("" if exe.is_file() else f"，也没看到 {exe.name} 落盘"))
+
+    def _install_tailscale(self, root: Path) -> None:
+        """装 Tailscale：winget 优先，没有或失败就下官方 MSI 走 msiexec。
+
+        两条路都得用户点 UAC 那个「是」—— 这一步替不了，所以只负责把路铺到弹窗前。
+        """
+        wg = bootstrap.winget()
+        if wg is not None:
+            args = bootstrap.tailscale_args(wg)
+            self.log_async("开始装 Tailscale：" + " ".join(args) + "（可能弹 UAC，点「是」）")
+            code = self._run_streaming(args, root, tag="[winget]")
+            if code == 0:
+                self.log_async("Tailscale 装好了。下一步点「登录 Tailscale」走一遍浏览器授权。")
+                return
+            self.log_async(f"winget 没装成（退出码 {code}），改用官方 MSI。")
+        msi = bootstrap.tailscale_msi(root)
+        try:
+            self.log_async("下载 MSI：" + bootstrap.TAILSCALE_MSI_URL)
+            bootstrap.download(bootstrap.TAILSCALE_MSI_URL, msi)
+        except OSError as exc:
+            self.log_async(f"下载失败：{exc}")
+            self.log_async("手动兜底：浏览器打开 " + bootstrap.TAILSCALE_MSI_URL + " 双击安装。")
+            return
+        args = bootstrap.msi_args(msi)
+        self.log_async("开始装：" + " ".join(args) + "（会弹 UAC，点「是」）")
+        code = self._run_streaming(args, root, tag="[msi]")
+        if code == 0:
+            self.log_async("Tailscale 装好了。下一步点「登录 Tailscale」走一遍浏览器授权。")
+        else:
+            self.log_async(f"MSI 退出码 {code}（多半是 UAC 被取消），装完可以再试一次。")
+
+    def _tailscale_login(self) -> None:
+        """登录 = tailscale up：会打开浏览器，授权那一下得用户自己点。"""
+        self.log_async("开始登录 Tailscale（会打开浏览器，请在那边点授权）…")
+        reason = tailscale.login()
+        if reason is None:
+            self.log_async("Tailscale 已登录。点「刷新状态」就能看到 tailnet 地址。")
+            return
+        self.log_async("没登录成：" + reason.text)
+        self.log_async("手动兜底：终端里跑 tailscale up，按提示在浏览器点授权；"
+                       "手机上也要装 Tailscale 并登录同一账号。")
 
     def _health_dialog(self, items: list) -> None:
         """体检结果窗：左边写体积，右边写"为什么不动"。"""
@@ -3845,6 +3922,8 @@ def selftest() -> int:
     app._env_dialog(env_rows, Path("C:/selftest"))
     app.update()
     ok_env = _has_button(app, "一键装 DSH")
+    ok_tail = _has_button(app, "装 Tailscale")
+    ok_tail_login = _has_button(app, "登录 Tailscale")
     for child in app.winfo_children():
         if isinstance(child, ctk.CTkToplevel):
             child.destroy()
@@ -3884,7 +3963,7 @@ def selftest() -> int:
         f"groups={groups} columns={columns} fit={ok_fit} "
         f"phone_on={ok_phone_on} toggle_label={ok_toggle_label} "
         # 以下是批次 F 追加的字段（旧字段名与顺序不动）
-        f"env={ok_env} control={ok_control} batch={ok_batch} "
+        f"env={ok_env} control={ok_control} batch={ok_batch} tail={ok_tail} tail_login={ok_tail_login} "
         f"primary_full={ok_primary_full} rows={rows_shown} rows_lines={rows_lines} "
         f"rows_ok={ok_rows} empty_state={ok_empty} glass={ok_glass} fit_full={ok_fit_full} "
         f"hero_art={widgets.art_image('hero') is not None} "

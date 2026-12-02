@@ -1000,6 +1000,8 @@ class EnvCheckTests(unittest.TestCase):
         app._submitted = []
         app._submit = lambda name, fn, *args: (app._submitted.append(name), fn(*args))
         app._env_check = lambda: self.app_cls._env_check(app)     # 绑定：_submit 只给函数本身
+        app._run_streaming = lambda args, root, tag="": self.app_cls._run_streaming(
+            app, args, root, tag=tag)
         return app
 
     def test_probe_logs_every_tool_and_opens_the_dialog(self):

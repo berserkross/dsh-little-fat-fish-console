@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [2.9.3] - 2026-12-03
+
+### 新增
+
+- **装 Tailscale**：环境体检窗里多一条 Tailscale 状态行（已装/没装 —— 手机访问要它）与两颗按钮。
+  「装 Tailscale」优先用 winget（`winget install --id Tailscale.Tailscale -e`，自动接受协议），
+  没有 winget 或它失败就下官方 MSI 走 `msiexec /i … /qb`；两条路都会弹 UAC，脚本不替用户点「是」。
+- **登录 Tailscale**：跑 `tailscale up`，等用户在浏览器里点完授权（超时给到 180 秒），
+  成功/失败都写进日志，失败时附手动兜底话术。
+
+### 修复
+
+- 「一键装 DSH」装进 `dsh-prefix` 之后控制台认不出这一份：`common_harness_candidates()` 现在把
+  `<程序目录>/dsh-prefix` 排在第一位，`node_candidates()` 也把包里的便携 node 排在第一位 —— 
+  干净机器上装完就能直接启动，不用手填路径。
+
 ## [2.9.2] - 2026-12-02
 
 ### 变更
