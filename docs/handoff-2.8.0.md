@@ -32,6 +32,8 @@ DSHConsole/                  ← 解压出来的根（或 MSI 装到 %LOCALAPPDA
   （`agent/inbox/spliced` 事件的 `data.inserted[].source.rpcId`）。盯 30 秒，超时收成 `MISSING`。
 - 之所以要验历史而不是信返回值：`session/prompt` 返回 `accepted` 只代表排队成功。
 
+**已知边界（2026-12-02 排查后补）**：DSH-IM 机器人那种「网页卡死时照样能干活」的体验，并不是「往卡住的那个会话里注入成功」，而是它写进的是**另外两个专门的会话**（`C:\Users\Ibash\Documents\Codex\.dsh\im` 下的私聊与群聊，与浏览器里卡住的那个并行）。所以本功能只保证「话进历史」，不保证那个页面会把它渲染出来 —— 网页正卡着时多半要刷新。要判断冻结时服务端是否还活着，看的是 `session/list` 与 `session/prompt` 的往返时延，不是看页面转不转圈。
+
 ## 三、体检与环境
 
 - 「体检…」：只清可再生产物（超过 24 小时的 `dsh-*` / `_MEI*`）。附件、会话、缓存、

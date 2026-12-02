@@ -2044,7 +2044,8 @@ class ConsoleApp(ctk.CTk):
                      text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="ew",
                                                        padx=18, pady=(16, 2))
         ctk.CTkLabel(win, text="只会送进会话，不会新建会话、也不会替它回答审批。投递之后下面会盯 30 秒，"
-                               "看这句话到底进没进会话历史 —— 「网关收下了」不等于「历史里有了」。",
+                               "看这句话到底进没进会话历史 —— 「网关收下了」不等于「历史里有了」。"
+                               "网页那边正卡着的话，话能进历史，但那个页面可能得刷新才看得见。",
                      font=_font(10), text_color=DIM, anchor="w", justify="left",
                      wraplength=624).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 8))
         # 用 tk.Frame（像素高度钉得住）而不是 CTk 容器：CTkFrame 的 height 会被子控件撑开，
