@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from datetime import datetime
 import re
 import shutil
 import subprocess
@@ -27,12 +28,12 @@ from PIL import Image
 
 from dshconsole import (actions, addresses, adopt, autostart, bootstrap, bridge, children, config, control,
                         diagnostics, errors, health, inbox, journal, logtail, phone, pkill, portal, probe,
-                        psrun, resources, sessions,
+                        plan, psrun, resources, schedules, sessions,
                         single, snapshot, status,
                         tailscale,
                         tasks, textutil, tray, traycard, ui_theme, widgets)
 from dshconsole import __version__ as VERSION
-from dshconsole.ui import env_dialog as ui_env, kit
+from dshconsole.ui import env_dialog as ui_env, kit, plan_dialog as ui_plan
 from dshconsole.ui_theme import (ACTION_H, AMBER, AMBER_DARK, BADGE_SIZE, BG, BORDER,
                                  BORDER_STRONG, CARD, CARD2, CARD3, CARD_RADIUS, CHIP,
                                  CHIP_HOVER, CHIP_RADIUS, CYAN, DIM, EMPTY_LOG_HINT, FAINT,
@@ -59,6 +60,8 @@ LOG_POLL_INTERVAL = 0.4            # 跟随真实日志的轮询间隔（秒，�
 STATUS_TTL = 3.0                   # 状态缓存：连点刷新不重复扫描，手动刷新穿透
 AUTO_REFRESH_MS = 15_000            # 自动刷新间隔：Tailscale 起晚了、DSH 被别处重启，
                                    # 界面自己该发现，而不是等用户点「刷新状态」
+PLAN_TICK_MS = 20_000              # 定时启停的检查节拍：规则精度是分钟级，20 秒够用且几乎不耗
+RESIDUE_DEBOUNCE_S = 30.0          # 端口转发残留清理去抖：端口刚空过时它会连着触发好几轮
 NODE_HEAP_MB = 1536                # node 堆上限（MB）：默认上限按内存给到 4 GB，DSH 会一路涨到
                                    # 2 GB 再被系统换页；封到 1.5 GB 让它早点 GC，别把机器拖进换页。
 
@@ -656,6 +659,10 @@ class ConsoleApp(ctk.CTk):
         self._schedule_auto_refresh()
         self.after(400, self._poll_activate)
         self.after(700, self._check_leftover_children)
+        self._plan_busy = False
+        self._residue_at = 0.0
+        self.after(1800, self._plan_boot_dsh)
+        self.after(PLAN_TICK_MS, self._plan_tick)
 
     # ---------------- 线程投递 / 关闭 / 托盘 ----------------
     def _post(self, fn, *args) -> None:
@@ -1302,6 +1309,13 @@ class ConsoleApp(ctk.CTk):
                       fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
                       border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
                       command=self.on_supply_message).pack(side="right", padx=(0, 8))
+        # 定时启停同理：它管的是「这台服务什么时候该在」，属于配置面而不是常驻动作，
+        # 三个网格每张卡都已到 3 行上限（layout 闸门钉住的），所以走抬头这一排。
+        self.btn_plan = ctk.CTkButton(head, text="定时启停…", width=88, height=24, corner_radius=8,
+                                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
+                                      border_width=1, border_color=BORDER, font=_font(11),
+                                      cursor="hand2", command=self.on_plan)
+        self.btn_plan.pack(side="right", padx=(0, 8))
         # 磁盘体检摆在同一排：它是"用久了自己会想看"的一次性动作，不该占一颗常驻 chip。
         ctk.CTkButton(head, text="体检…", width=58, height=24, corner_radius=8,
                       fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
@@ -3238,25 +3252,141 @@ class ConsoleApp(ctk.CTk):
                                f"最多 {int(timeout)} 秒）…")
             time.sleep(0.4)
 
+    # ---------------- 定时启停 ----------------
+    def on_plan(self) -> None:
+        """定时启停面板：规则写在 plan.json，执行者是本窗口的分钟闹钟。"""
+        self._post(self._plan_dialog)
+
+    def _plan_dialog(self) -> None:
+        ui_plan.build(self)
+
+    def _plan_boot_dsh(self) -> None:
+        """「随控制台启动拉起 DSH」：只在没在跑时拉；已经在跑就一句日志，不叠第二份。"""
+        if not plan.load().dsh_autostart:
+            return
+        if self._port_open():
+            self.log_async("随控制台启动：DSH 已经在跑，不重复拉起。")
+            return
+        self.log_async("随控制台启动：拉起 DSH。")
+        self._submit("启动 DSH（随控制台）", self._start)
+
+    def _plan_tick(self) -> None:
+        """每 20 秒看一次规则：到点就执行，执行完把这一轮写进文件（不重复触发）。"""
+        try:
+            self._plan_check()
+        except Exception as exc:      # noqa: BLE001 - 闹钟自己炸了不该带崩窗口
+            self.log_async(f"定时启停检查出错：{exc}")
+        finally:
+            self.after(PLAN_TICK_MS, self._plan_tick)
+
+    def _plan_check(self, now: datetime | None = None) -> None:
+        if self._plan_busy:
+            return
+        moment = now or datetime.now()
+        for rule in plan.load().rules:
+            if plan.due(rule, moment):
+                self._plan_fire(rule, moment)
+                return          # 一轮只做一件：停完再轮到下一条
+
+    def _plan_mark(self, rule: plan.Rule, moment: datetime) -> None:
+        """记账：重新读、只改这一条、整份写回（面板可能同时也在改）。"""
+        state = plan.load()
+        for item in state.rules:
+            if item.id == rule.id:
+                plan.mark_fired(item, moment)
+        plan.save(state)
+
+    def _plan_fire(self, rule: plan.Rule, moment: datetime) -> None:
+        label = plan.describe(rule)
+        if rule.action == "start":
+            self._plan_mark(rule, moment)
+            if self._port_open():
+                self.log_async(f"定时启停：{label} —— DSH 已经在跑，跳过。")
+                return
+            self.log_async(f"定时启停：{label} —— 拉起 DSH。")
+            self._submit("定时启动 DSH", self._start)
+            return
+        if not self._port_open():
+            self._plan_mark(rule, moment)
+            self.log_async(f"定时启停：{label} —— DSH 本来就没在跑，跳过。")
+            return
+        self._plan_mark(rule, moment)
+        if not rule.remind:
+            self._plan_stop(rule)
+            return
+        notice = self._plan_notice()
+        self._post(lambda: ui_plan.countdown_window(
+            self, at=rule.at, seconds=rule.countdown, notice=notice,
+            on_fire=lambda: self._plan_stop(rule)))
+
+    def _plan_notice(self) -> str:
+        """提醒窗正文：还在跑的会话 + 最近要触发的 DSH 定时任务（只提醒，不顺延）。"""
+        lines = []
+        try:
+            running = sessions.running(PORT, self._session_token())
+            lines.append(f"还有 {len(running)} 个会话在跑。" if running else "现在已经没有会话在跑。")
+        except Exception as exc:      # noqa: BLE001 - 查不到就别吓人，说清查不到
+            lines.append(f"查不到会话状态（{exc}）。")
+        try:
+            ahead = schedules.summary(schedules.upcoming(30))
+            if ahead:
+                lines.append(ahead)
+        except Exception:      # noqa: BLE001 - 调度存储读不到就不提
+            pass
+        return "\n".join(line for line in lines if line)
+
+    def _plan_stop(self, rule: plan.Rule) -> None:
+        """按规则里的策略停：等跑完（有上限）或直接中断。"""
+        self._plan_busy = True
+        self._submit("定时停止 DSH", lambda: self._plan_stop_work(rule))
+
+    def _plan_stop_work(self, rule: plan.Rule) -> None:
+        try:
+            if rule.mode == "wait":
+                deadline = time.time() + rule.cap_min * 60
+                last = -1
+                while True:
+                    try:
+                        count = len(sessions.running(PORT, self._session_token()))
+                    except Exception as exc:      # noqa: BLE001 - 查不到就不等了
+                        self.log_async(f"定时启停：查不到在跑的会话（{exc}），按到点直接停。")
+                        break
+                    if count != last:
+                        last = count
+                        self.log_async(f"定时启停：还有 {count} 个会话在跑，等它们结束…" if count
+                                       else "定时启停：已经没有会话在跑。")
+                    if count == 0:
+                        break
+                    if time.time() >= deadline:
+                        self.log_async(f"定时启停：等了 {rule.cap_min} 分钟还没跑完，强行中断。")
+                        break
+                    time.sleep(5)
+            self._stop_prepare(silent=True)
+        finally:
+            self._plan_busy = False
+
     def on_stop(self) -> None:
         """先查出将被结束的 PID 让用户确认，再动手；不确定就一个都不杀。"""
         self._submit("停止 DeepSeek Harness", self._stop_prepare)
 
-    def _stop_prepare(self, confirm: bool = True) -> None:
+    def _stop_prepare(self, confirm: bool = True, silent: bool = False) -> None:
+        """silent=True 是给定时规则用的：到点自动停，不该在屏幕前弹任何框。"""
         pids, err = self._pids_provider()
         if pids is None:
             self.log_async(f"未知：node 进程查不到（{err}），已取消停止，避免误杀。")
-            self._ask_main(messagebox.showerror, "无法停止",
-                           f"查不到正在运行的 node 进程：\n{err}\n\n"
-                           "无法确认哪些进程是 DSH，本次没有结束任何进程。")
+            if not silent:
+                self._ask_main(messagebox.showerror, "无法停止",
+                               f"查不到正在运行的 node 进程：\n{err}\n\n"
+                               "无法确认哪些进程是 DSH，本次没有结束任何进程。")
             return
         if not pids:
             self.log_async("没有找到正在运行的 DSH 进程，未做任何操作。")
-            self._ask_main(messagebox.showinfo, "未在运行", "没有找到正在运行的 DSH 进程。")
+            if not silent:
+                self._ask_main(messagebox.showinfo, "未在运行", "没有找到正在运行的 DSH 进程。")
             return
         listing = "\n".join(f"    PID {pid}" for pid in pids)
         bin_js = str(CFG.bin_js) if CFG.bin_js else "（未探测到 bin.js）"
-        if confirm and not self._ask_main(messagebox.askyesno, "停止确认",
+        if not silent and confirm and not self._ask_main(messagebox.askyesno, "停止确认",
                               f"将结束以下 node 进程：\n{listing}\n\n"
                               f"识别依据：命令行里含\n    {bin_js}\n\n"
                               "当前网页会断开（会话已存档可重开）。继续吗？"):
@@ -3314,7 +3444,12 @@ class ConsoleApp(ctk.CTk):
         else:
             # 账本跟着结论走：真停了就写 stopped，下次启动不会把它当成遗留进程报警。
             children.mark(children.STATUS_STOPPED)
-            self.log_async("DeepSeek Harness 已停止。")
+            # 只在真杀过进程时记「已停止」：端口自己空掉（别人停的、或本来就在退）不该
+            # 让我们领这份功劳，否则事后看日志分不清是谁停的。
+            if killed:
+                self.log_async("DeepSeek Harness 已停止。")
+            else:
+                self.log_async(f"端口 {PORT} 已空：这次没有结束任何进程（多半已经停了）。")
 
     def _on_residue_click(self) -> None:
         """状态条残留芯片的点击入口：清一遍转发残留，结果进日志。"""
@@ -3322,6 +3457,11 @@ class ConsoleApp(ctk.CTk):
 
     def _cleanup_residue(self) -> None:
         """检测并清理端口转发残留：成功/失败都如实写日志，最后强制刷新状态。"""
+        now = time.time()
+        if now - getattr(self, "_residue_at", 0.0) < RESIDUE_DEBOUNCE_S:
+            self.log_async(f"端口转发残留 {int(RESIDUE_DEBOUNCE_S)} 秒内清过，这次不重复动手。")
+            return
+        self._residue_at = now
         targets, proxy_err = probe.portproxy_targets(int(PORT))
         if not targets:
             if proxy_err:
@@ -4016,6 +4156,16 @@ def selftest() -> int:
             child.destroy()
     app.update()
 
+    # 定时启停：入口挂在日志抬头（三张网格卡都已到 3 行上限），纯逻辑自证一遍
+    try:
+        ok_plan = (int(app.btn_plan.winfo_exists()) == 1
+                   and app.btn_plan.cget("text") == "定时启停…"
+                   and bool(app.btn_plan.cget("command"))
+                   and bool(plan.describe(plan.normalize(plan.Rule(id="t", at="07:30"))))
+                   and schedules.summary([]) == "")
+    except Exception:      # noqa: BLE001
+        ok_plan = False
+
     app.after(200, app.destroy)
     app.mainloop()
     ok = all([ok_qr, ok_clear, ok_adopt_shown, ok_adopt_hidden, ok_trim, ok_addr,
@@ -4023,7 +4173,7 @@ def selftest() -> int:
               ok_overlay_closed, ok_rows, log_expanded, ok_phone_on,
               ok_toggle_label, ok_fit, ok_primary_full, ok_empty, ok_glass,
               ok_fit_full, ok_phone_qr, ok_phone_copy, ok_env, ok_control, ok_batch,
-              ok_picker])
+              ok_picker, ok_plan])
     marker = Path(os.environ.get("TEMP", ".")) / "dsh-gui-selftest.txt"
     marker.write_text(
         f"OK {time.strftime('%Y-%m-%d %H:%M:%S')} qr={ok_qr} clear={ok_clear} "
@@ -4045,6 +4195,7 @@ def selftest() -> int:
         f"phone_mode={phone_mode} phone_url={phone_netloc} "
         f"phone_reachable={bool(phone_qr)} phone_candidates={phone_candidates} "
         f"phone_qr_ok={ok_phone_qr} phone_copy_ok={ok_phone_copy} "
+        f"plan={ok_plan} "
         "\n", encoding="utf-8")
     if sys.stdout:
         print(f"SELFTEST {'OK' if ok else 'FAILED'}")

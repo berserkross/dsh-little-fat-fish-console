@@ -6,7 +6,9 @@
 DeepSeek Harness 的桌面图形界面（customtkinter · 蓝鲸主题）。双击 exe 或运行脚本即可打开窗口，
 用来在本机启动 / 停止 DSH Web 服务、把服务临时开给手机访问、以及随时看状态。
 
-> **当前版本 2.9.3**（2026-12-03）：「环境体检」窗补上了干净机器上缺的那一段 —— 现在能就地**装 Tailscale**（winget 优先，没有 winget 或它失败就下官方 MSI 走 msiexec，两条路都会弹 UAC）和**登录 Tailscale**（跑 tailscale up，浏览器里点授权），窗里同时写明装完还要做什么。另外「一键装 DSH」装到 dsh-prefix 之后控制台能认出自己装的那一份，便携 node 也进了 node 探测的首位 —— 一台没装过 DSH 的机器，下载控制台就能一路装到能用。
+> **当前版本 2.9.4**（2026-12-05）：「定时启停」—— 运行日志抬头多了颗入口，点开是一张时间表：几点**停止**或**启动** DSH，可以每日重复，也可以是一次性闹钟（响过自动停用）。停止规则可选「提醒弹窗」+ 倒计时（默认 30 秒，弹窗抢到前台，可取消或「现在就停」，倒计时走完就按规则执行），窗里还会顺手写一行「注意：23:05 有 1 个任务待跑」——只提醒、不让步；不勾提醒就直接动手。停止策略二选一：等正在跑的会话跑完（带分钟上限，等满强行中断）或立刻中断。DSH 本来就在线/离线时静默跳过，不弹框、不重复拉起；规则只在控制台活着的时候生效。另加一颗「随控制台启动拉起 DSH」开关，与「控制台开机自启」各自独立。
+>
+> **上一版 2.9.3**（2026-12-03）：「环境体检」窗补上了干净机器上缺的那一段 —— 现在能就地**装 Tailscale**（winget 优先，没有 winget 或它失败就下官方 MSI 走 msiexec，两条路都会弹 UAC）和**登录 Tailscale**（跑 tailscale up，浏览器里点授权），窗里同时写明装完还要做什么。另外「一键装 DSH」装到 dsh-prefix 之后控制台能认出自己装的那一份，便携 node 也进了 node 探测的首位 —— 一台没装过 DSH 的机器，下载控制台就能一路装到能用。
 >
 > **上一版 2.9.2**（2026-12-02）：对话控制窗的「下一轮的模型」下拉改成**按上游供应商分组** —— 每个供应商先出一行分组标题，下面才是它名下的模型；收起后在框里也带上是哪一家（「模型（供应商）」）。另修「一键装 DSH」装完仍认不出自己装的那一份。
 >
@@ -59,6 +61,7 @@ DeepSeek Harness 的桌面图形界面（customtkinter · 蓝鲸主题）。双�
 - 对话控制窗：中断某一轮、给空闲会话换下一轮模型与思考强度、往在跑的会话投一句话（回执照旧盯 30 秒）
 - 磁盘体检：先量体积再谈清理，只清可再生的临时目录，附件与会话只报告
 - 环境体检 + 一键装 DSH：问一遍 node / npm / python / git，缺 DSH 时装进程序目录下的 dsh-prefix
+- 定时启停：按时间点自动停止 / 启动 DSH（每日或一次性），可等会话跑完再停、可倒计时提醒
 
 ## 界面
 
@@ -279,6 +282,9 @@ dshconsole/tasks.py              串行命令队列（排队中 / 执行中 / �
 dshconsole/snapshot.py           状态短 TTL 缓存，「手动刷新」强制穿透
 dshconsole/addresses.py          访问地址候选（本机 / Tailscale / 局域网，带来源标注与端口校验）
 dshconsole/diagnostics.py        脱敏诊断包（meta.json / probe.txt / log-tail.txt / windows.txt）
+dshconsole/plan.py               定时启停规则：plan.json 读写、到点判定、一次性响过自动停用
+dshconsole/schedules.py          只读 DSH 的 schedule.json，算「N 分钟后有任务」的提醒文案
+dshconsole/ui/plan_dialog.py     定时启停面板（自启开关 + 规则表 + 新建表单）与停止倒计时窗
 dshconsole/tray.py               系统托盘（pystray 可选，失败自动降级成普通窗口）
 dshconsole/resources.py          资源定位：源码运行取包目录，PyInstaller 冻结取 sys._MEIPASS
 dshconsole/data/launch-dsh.ps1   启动器（参数化，随包发布）
@@ -306,7 +312,7 @@ python dsh_gui.py --selftest        # 主窗口 + 大环 / 主按钮 / 抽屉 / 
 python dsh_gui.py --stop-selftest   # 「停止」整条链路（假进程 + 注入端口探测）
 ```
 
-共 724 个用例。测试只用标准库，用 `tempfile` 造假目录树，不依赖本机任何真实安装路径；两个自检
+共 746 个用例。测试只用标准库，用 `tempfile` 造假目录树，不依赖本机任何真实安装路径；两个自检
 同样把进程与端口探测全部注入（不碰真实 DSH 进程、也不要求 3080 空闲），所以在 CI 上可跑。
 GUI 用例需要 `customtkinter` / `pillow` / `qrcode`，没装时会跳过；托盘用例用假 pystray，
 不需要真的托盘环境。
