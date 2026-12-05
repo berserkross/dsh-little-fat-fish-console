@@ -1063,6 +1063,25 @@ class PickerRowsTests(unittest.TestCase):
         self.assertEqual(dsh_gui.picker_index([("▲ A", True)], "x"), 0)
 
 
+class UiEnvDialogTests(unittest.TestCase):
+    """环境窗搬出去后，主脚本只负责转发；窗口本身由 dshconsole.ui.env_dialog 负责。"""
+
+    def test_build_takes_app_rows_root(self):
+        import inspect
+
+        from dshconsole.ui import env_dialog
+
+        self.assertEqual(list(inspect.signature(env_dialog.build).parameters), ["app", "rows", "root"])
+
+    def test_console_env_dialog_forwards(self):
+        app = FakeApp()
+        calls = []
+        root = Path("C:/selftest")
+        with mock.patch.object(dsh_gui.ui_env, "build", lambda a, rows, r: calls.append((a, rows, r))):
+            dsh_gui.ConsoleApp._env_dialog(app, ["row"], root)
+        self.assertEqual(calls, [(app, ["row"], root)])
+
+
 class _Proc:
     def __init__(self, lines, code):
         self.stdout = iter([line + "\n" for line in lines])
