@@ -1299,32 +1299,28 @@ class ConsoleApp(ctk.CTk):
         # 队列的即时说明是标题的注脚，贴着标题放，不单独占一行。
         self.lbl_queue = ctk.CTkLabel(head, text="", font=_font(11), text_color=DIM, anchor="w")
         self.lbl_queue.pack(side="left", padx=(10, 0))
-        ctk.CTkButton(head, text="展开全屏", width=78, height=24, corner_radius=8,
-                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
-                      border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
-                      command=self.on_expand_log).pack(side="right")
+        # 抬头这一排五颗按钮：一律强调色，宽度按实测文字像素定死。
+        # 它们是「配置面入口」，宁可抢眼，也不能让任何一条文案被压成省略号。
+        head_font = _font(11)
+
+        def head_button(text: str, command) -> ctk.CTkButton:
+            btn = ctk.CTkButton(head, text=text, width=int(head_font.measure(text)) + 30,
+                                height=26, corner_radius=8, fg_color=PRIMARY,
+                                hover_color=PRIMARY_HOVER, text_color=TEXT, border_width=0,
+                                font=head_font, cursor="hand2", command=command)
+            btn.pack(side="right", padx=(8, 0))
+            return btn
+
+        head_button("展开全屏", self.on_expand_log)
         # 补一句话挂在日志抬头：它和日志一样是「跟正在跑的会话打交道」，
         # 而且网格每组的行数已被 layout 闸门钉死（每组 ≤3 行），不再往里塞 chip。
-        ctk.CTkButton(head, text="补一句话…", width=78, height=24, corner_radius=8,
-                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
-                      border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
-                      command=self.on_supply_message).pack(side="right", padx=(0, 8))
+        head_button("补一句话…", self.on_supply_message)
         # 定时启停同理：它管的是「这台服务什么时候该在」，属于配置面而不是常驻动作，
         # 三个网格每张卡都已到 3 行上限（layout 闸门钉住的），所以走抬头这一排。
-        self.btn_plan = ctk.CTkButton(head, text="定时启停…", width=88, height=24, corner_radius=8,
-                                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
-                                      border_width=1, border_color=BORDER, font=_font(11),
-                                      cursor="hand2", command=self.on_plan)
-        self.btn_plan.pack(side="right", padx=(0, 8))
+        self.btn_plan = head_button("定时启停…", self.on_plan)
         # 磁盘体检摆在同一排：它是"用久了自己会想看"的一次性动作，不该占一颗常驻 chip。
-        ctk.CTkButton(head, text="体检…", width=58, height=24, corner_radius=8,
-                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
-                      border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
-                      command=self.on_health_check).pack(side="right")
-        ctk.CTkButton(head, text="环境…", width=58, height=24, corner_radius=8,
-                      fg_color=CHIP, hover_color=CHIP_HOVER, text_color=DIM,
-                      border_width=1, border_color=BORDER, font=_font(11), cursor="hand2",
-                      command=self.on_env_check).pack(side="right")
+        head_button("体检…", self.on_health_check)
+        head_button("环境…", self.on_env_check)
         self.lbl_log_hint = ctk.CTkLabel(head, text="", font=_font(11), text_color=FAINT,
                                          anchor="e")
         self.lbl_log_hint.pack(side="right", padx=(0, 10))
